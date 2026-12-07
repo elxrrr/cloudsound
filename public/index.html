@@ -4,13 +4,28 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
   <title>CloudSound</title>
-  <meta name="theme-color" content="#000000" />
+  <meta name="theme-color" id="themeColorMeta" content="#000000" />
+  <meta name="color-scheme" content="light dark" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="CloudSound" />
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
+  <script>
+    (function () {
+      try {
+        var p = localStorage.getItem("cs_theme") || "auto";
+        if (p !== "light" && p !== "dark" && p !== "auto") p = "auto";
+        var dark = p === "dark" || (p === "auto" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        var resolved = dark ? "dark" : "light";
+        document.documentElement.dataset.theme = resolved;
+        document.documentElement.dataset.themePref = p;
+        var m = document.getElementById("themeColorMeta");
+        if (m) m.setAttribute("content", resolved === "light" ? "#ffffff" : "#000000");
+      } catch (e) {}
+    })();
+  </script>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -19,6 +34,10 @@
     <header id="stickyHeader" class="sticky-header" aria-hidden="true">
       <div class="sticky-header-inner">
         <span class="sticky-title">Recently Added</span>
+        <button id="stickyThemeBtn" type="button" class="theme-toggle-btn theme-toggle-btn-sm" aria-label="Appearance: Auto" title="Switch Appearance (Auto / Light / Dark)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor" stroke="none"/></svg>
+          <span class="theme-pill-label">Auto</span>
+        </button>
       </div>
     </header>
 
@@ -26,6 +45,10 @@
     <main id="libraryView" class="library-view">
       <div class="large-title-row">
         <h1 class="large-title">Recently Added</h1>
+        <button id="themeToggleBtn" type="button" class="theme-toggle-btn" aria-label="Appearance: Auto" title="Switch Appearance (Auto / Light / Dark)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor" stroke="none"/></svg>
+          <span class="theme-pill-label">Auto</span>
+        </button>
       </div>
 
       <!-- Mixes Grid -->
@@ -237,6 +260,7 @@
           <button id="copyMixLinkBtn" class="action-sheet-item">Copy Link to Mix</button>
           <button id="copyTimestampLinkBtn" class="action-sheet-item">Copy Link at Current Timestamp</button>
           <button id="openNotesFromMenuBtn" class="action-sheet-item">View Description &amp; Tracklist</button>
+          <button id="cycleThemeFromMenuBtn" class="action-sheet-item">Appearance: Auto</button>
           <button id="moreMenuCancelBtn" class="action-sheet-item action-cancel">Cancel</button>
         </div>
       </div>

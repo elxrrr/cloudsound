@@ -11,7 +11,10 @@ const CAP_WORKER_DAILY = 75_000;         // CF Free: 100,000 / day & D1 100k wri
 const CAP_DAILY_BYTES_STREAMED = 53_687_091_200; // 50 GiB / day bandwidth guardrail
 const MAX_STREAM_CHUNK_BYTES = 4 * 1024 * 1024;  // 4 MiB max per streaming 206 Range chunk
 const STREAM_TOKEN_TTL_SECONDS = 6 * 60 * 60;    // 6 hours
-const DOWNLOAD_TOKEN_TTL_SECONDS = 30 * 60;      // 30 minutes
+const DOWNLOAD_TOKEN_TTL_SECONDS = 15 * 60;      // 15 minutes
+const DOWNLOAD_COOLDOWN_SECONDS = 24 * 60 * 60;  // 24 hours per mix per user
+const DOWNLOAD_COOKIE_NAME = "cs_dl_id";
+const DOWNLOAD_COOKIE_TTL_SECONDS = 365 * 24 * 60 * 60; // 1 year visitor cookie
 const MAX_DIRECT_UPLOAD_BYTES = 52_428_800; // 50 MiB direct PUT cap; larger uses R2 MPU
 const COOKIE_NAME = "cs_admin";
 const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
@@ -335,42 +338,91 @@ async function getMediaSigningKey(env) {
   );
 }
 
-async function signMediaToken(env, { mixId, action, ipPrefix, ttlSeconds }) {
+async function hmacHex(env, purpose, value) {
+  const key = await getMediaSigningKey(env);
+  const sig = await crypto.subtle.sign("HMAC", key, encoder.encode(`${purpose}:${value}`));
+  return Array.from(new Uint8Array(sig))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+async function signDownloadCookieId(env, visitorId) {
+  const key = await getMediaSigningKey(env);
+  const sig = await crypto.subtle.sign("HMAC", key, encoder.encode(`dl-cookie:${visitorId}`));
+  return `${visitorId}.${base64UrlEncode(sig)}`;
+}
+
+async function verifyDownloadCookieId(env, raw) {
+  if (!raw || typeof raw !== "string") return null;
+  const dot = raw.indexOf(".");
+  if (dot <= 0) return null;
+  const visitorId = raw.slice(0, dot);
+  const sigB64 = raw.slice(dot + 1);
+  if (!/^[a-zA-Z0-9-]{8,64}$/.test(visitorId)) return null;
+  try {
+    const key = await getMediaSigningKey(env);
+    const sigBytes = base64UrlDecode(sigB64);
+    const valid = await crypto.subtle.verify(
+      "HMAC",
+      key,
+      sigBytes,
+      encoder.encode(`dl-cookie:${visitorId}`)
+    );
+    return valid ? visitorId : null;
+  } catch {
+    return null;
+  }
+}
+
+function buildDownloadCookieHeader(signedValue) {
+  return `${DOWNLOAD_COOKIE_NAME}=${encodeURIComponent(signedValue)}; Max-Age=${DOWNLOAD_COOKIE_TTL_SECONDS}; Path=/; HttpOnly; Secure; SameSite=Lax`;
+}
+
+async function signMediaToken(env, { mixId, action, ipPrefix, ttlSeconds, jti = null }) {
   const payload = {
     m: mixId,
     a: action,
     p: ipPrefix,
     e: Math.floor(Date.now() / 1000) + ttlSeconds,
   };
+  if (jti) payload.j = jti;
   const payloadB64 = base64UrlEncode(encoder.encode(JSON.stringify(payload)));
   const key = await getMediaSigningKey(env);
   const sig = await crypto.subtle.sign("HMAC", key, encoder.encode(payloadB64));
   return `${payloadB64}.${base64UrlEncode(sig)}`;
 }
 
-async function verifyMediaToken(env, token, expectedMixId, expectedAction, ipPrefix) {
-  if (!token || typeof token !== "string") return false;
+async function verifyMediaTokenPayload(env, token, expectedMixId, expectedAction, ipPrefix) {
+  if (!token || typeof token !== "string") return null;
   const dot = token.indexOf(".");
-  if (dot <= 0) return false;
+  if (dot <= 0) return null;
   const payloadB64 = token.slice(0, dot);
   const sigB64 = token.slice(dot + 1);
   try {
     const key = await getMediaSigningKey(env);
     const sigBytes = base64UrlDecode(sigB64);
     const valid = await crypto.subtle.verify("HMAC", key, sigBytes, encoder.encode(payloadB64));
-    if (!valid) return false;
+    if (!valid) return null;
     const payload = JSON.parse(new TextDecoder().decode(base64UrlDecode(payloadB64)));
     const nowSec = Math.floor(Date.now() / 1000);
-    return (
+    if (
       payload?.m === expectedMixId &&
       payload?.a === expectedAction &&
       payload?.p === ipPrefix &&
       typeof payload?.e === "number" &&
       payload.e > nowSec
-    );
+    ) {
+      return payload;
+    }
+    return null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+async function verifyMediaToken(env, token, expectedMixId, expectedAction, ipPrefix) {
+  const payload = await verifyMediaTokenPayload(env, token, expectedMixId, expectedAction, ipPrefix);
+  return payload !== null;
 }
 
 function buildDownloadFilename(row) {
@@ -926,19 +978,82 @@ export default {
         if (!row || !row.audio_key) {
           return jsonResponse({ error: "Audio not found" }, 404);
         }
+
+        const rawDlCookie = getCookie(request, DOWNLOAD_COOKIE_NAME);
+        let visitorId = await verifyDownloadCookieId(env, rawDlCookie);
+        const cookieHeaders = {};
+        if (!visitorId) {
+          visitorId = crypto.randomUUID();
+          const signedCookie = await signDownloadCookieId(env, visitorId);
+          cookieHeaders["Set-Cookie"] = buildDownloadCookieHeader(signedCookie);
+        }
+
+        const nowSec = Math.floor(Date.now() / 1000);
+        const expiresAt = nowSec + DOWNLOAD_COOLDOWN_SECONDS;
+        const [cookieHash, ipHash, adminBypass] = await Promise.all([
+          hmacHex(env, "dl-cid", visitorId),
+          hmacHex(env, "dl-ip", ip),
+          isAdminRequest(request, env),
+        ]);
+
+        if (!adminBypass) {
+          const existingGrant = await env.DB.prepare(
+            "SELECT expires_at FROM download_grants WHERE mix_id = ?1 AND expires_at > ?2 AND (cookie_hash = ?3 OR ip_hash = ?4) ORDER BY expires_at DESC LIMIT 1"
+          )
+            .bind(row.id, nowSec, cookieHash, ipHash)
+            .first();
+
+          if (existingGrant) {
+            const retryAfter = Math.max(1, Number(existingGrant.expires_at) - nowSec);
+            return jsonResponse(
+              {
+                error: "DOWNLOAD_LIMIT_24H",
+                message: "You have already downloaded this mix in the last 24 hours.",
+                nextAllowedAt: new Date(Number(existingGrant.expires_at) * 1000).toISOString(),
+                retryAfter,
+              },
+              429,
+              {
+                "Retry-After": String(retryAfter),
+                ...cookieHeaders,
+              }
+            );
+          }
+        }
+
+        const jti = crypto.randomUUID();
+        await env.DB.prepare(
+          "INSERT INTO download_grants (mix_id, cookie_hash, ip_hash, token_jti, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+        )
+          .bind(row.id, cookieHash, ipHash, jti, nowSec, expiresAt)
+          .run();
+
+        ctx.waitUntil(
+          env.DB.prepare("DELETE FROM download_grants WHERE expires_at <= ?1")
+            .bind(nowSec)
+            .run()
+            .catch((err) => logError("prune_download_grants_failed", err))
+        );
+
         const tok = await signMediaToken(env, {
           mixId: row.id,
           action: "download",
           ipPrefix,
           ttlSeconds: DOWNLOAD_TOKEN_TTL_SECONDS,
+          jti,
         });
         const { filename } = buildDownloadFilename(row);
         recordUsage(env, ctx, { workerReq: 1 });
-        return jsonResponse({
-          downloadUrl: `/media/audio/${row.id}?download=1&t=${encodeURIComponent(tok)}`,
-          filename,
-          audioSize: Number(row.audio_size || 0),
-        });
+        return jsonResponse(
+          {
+            downloadUrl: `/media/audio/${row.id}?download=1&t=${encodeURIComponent(tok)}`,
+            filename,
+            audioSize: Number(row.audio_size || 0),
+            nextAllowedAt: new Date(expiresAt * 1000).toISOString(),
+          },
+          200,
+          cookieHeaders
+        );
       }
 
       // ---------------------------------------------------------
@@ -1062,9 +1177,25 @@ export default {
         const id = decodeURIComponent(audioMediaMatch[1]);
         const mediaToken = url.searchParams.get("t");
         const expectedAction = isDownload ? "download" : "stream";
-        const tokenValid = await verifyMediaToken(env, mediaToken, id, expectedAction, ipPrefix);
-        if (!tokenValid && !(await isAdminRequest(request, env))) {
+        const [tokenPayload, adminReq] = await Promise.all([
+          verifyMediaTokenPayload(env, mediaToken, id, expectedAction, ipPrefix),
+          isAdminRequest(request, env),
+        ]);
+        if (!tokenPayload && !adminReq) {
           return jsonResponse({ error: "INVALID_MEDIA_TOKEN", message: "Valid signed media token required." }, 403);
+        }
+        if (isDownload && !adminReq) {
+          const nowSec = Math.floor(Date.now() / 1000);
+          const grantOk = tokenPayload?.j
+            ? await env.DB.prepare(
+                "SELECT 1 AS ok FROM download_grants WHERE mix_id = ?1 AND token_jti = ?2 AND expires_at > ?3 LIMIT 1"
+              )
+                .bind(id, tokenPayload.j, nowSec)
+                .first()
+            : null;
+          if (!grantOk) {
+            return jsonResponse({ error: "INVALID_MEDIA_TOKEN", message: "Valid download grant required." }, 403);
+          }
         }
 
         if (!env.MEDIA) {
@@ -1422,6 +1553,7 @@ export default {
             safeDeleteR2(env, existing.audio_key),
             safeDeleteR2(env, existing.artwork_key),
             env.DB.prepare("DELETE FROM pending_uploads WHERE mix_id = ?1").bind(id).run(),
+            env.DB.prepare("DELETE FROM download_grants WHERE mix_id = ?1").bind(id).run(),
             env.DB.prepare("DELETE FROM mixes WHERE id = ?1").bind(id).run(),
           ]);
           invalidateQuotaCache();

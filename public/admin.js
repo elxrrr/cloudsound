@@ -19,6 +19,8 @@ const el = {
   loginError: document.getElementById("loginError"),
   studioView: document.getElementById("studioView"),
   accessUserBadge: document.getElementById("accessUserBadge"),
+  adminThemeBtn: document.getElementById("adminThemeBtn"),
+  themeColorMeta: document.getElementById("themeColorMeta"),
   logoutBtn: document.getElementById("logoutBtn"),
   r2PendingBanner: document.getElementById("r2PendingBanner"),
   qStorageVal: document.getElementById("qStorageVal"),
@@ -806,4 +808,47 @@ el.abortUploadBtn.addEventListener("click", () => {
 bindDropzone(el.artDropzone, el.artFileInput, processAndUploadArtwork);
 bindDropzone(el.audioDropzone, el.audioFileInput, uploadAudioFile);
 
+const THEME_CYCLE = ["auto", "light", "dark"];
+const THEME_LABELS = { auto: "Auto", light: "Light", dark: "Dark" };
+const colorSchemeQuery = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+
+function getThemePref() {
+  const saved = localStorage.getItem("cs_theme") || "auto";
+  return THEME_CYCLE.includes(saved) ? saved : "auto";
+}
+
+function resolveTheme(pref) {
+  if (pref === "light" || pref === "dark") return pref;
+  return colorSchemeQuery && !colorSchemeQuery.matches ? "light" : "dark";
+}
+
+function applyTheme(pref, { announce = false } = {}) {
+  const valid = THEME_CYCLE.includes(pref) ? pref : "auto";
+  localStorage.setItem("cs_theme", valid);
+  const resolved = resolveTheme(valid);
+  document.documentElement.dataset.theme = resolved;
+  document.documentElement.dataset.themePref = valid;
+  if (el.themeColorMeta) {
+    el.themeColorMeta.setAttribute("content", resolved === "light" ? "#f2f2f7" : "#000000");
+  }
+  if (el.adminThemeBtn) {
+    el.adminThemeBtn.textContent = `Theme: ${THEME_LABELS[valid]}`;
+  }
+  if (announce) {
+    const desc = valid === "auto" ? `Auto (${THEME_LABELS[resolved]})` : THEME_LABELS[valid];
+    showToast(`Theme: ${desc}`);
+  }
+}
+
+el.adminThemeBtn?.addEventListener("click", () => {
+  const cur = getThemePref();
+  const next = THEME_CYCLE[(THEME_CYCLE.indexOf(cur) + 1) % THEME_CYCLE.length];
+  applyTheme(next, { announce: true });
+});
+
+colorSchemeQuery?.addEventListener("change", () => {
+  if (getThemePref() === "auto") applyTheme("auto");
+});
+
+applyTheme(getThemePref());
 checkSession();

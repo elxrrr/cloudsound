@@ -19,7 +19,10 @@ const state = {
 };
 
 const el = {
+  themeColorMeta: document.getElementById("themeColorMeta"),
   stickyHeader: document.getElementById("stickyHeader"),
+  stickyThemeBtn: document.getElementById("stickyThemeBtn"),
+  themeToggleBtn: document.getElementById("themeToggleBtn"),
   mixGrid: document.getElementById("mixGrid"),
   emptyState: document.getElementById("emptyState"),
   dockHomeBtn: document.getElementById("dockHomeBtn"),
@@ -88,6 +91,7 @@ const el = {
   copyMixLinkBtn: document.getElementById("copyMixLinkBtn"),
   copyTimestampLinkBtn: document.getElementById("copyTimestampLinkBtn"),
   openNotesFromMenuBtn: document.getElementById("openNotesFromMenuBtn"),
+  cycleThemeFromMenuBtn: document.getElementById("cycleThemeFromMenuBtn"),
   moreMenuCancelBtn: document.getElementById("moreMenuCancelBtn"),
   lockoutOverlay: document.getElementById("lockoutOverlay"),
   lockoutReasonText: document.getElementById("lockoutReasonText"),
@@ -537,11 +541,69 @@ function togglePlayPause() {
   }
 }
 
+const THEME_CYCLE = ["auto", "light", "dark"];
+const THEME_LABELS = { auto: "Auto", light: "Light", dark: "Dark" };
+const colorSchemeQuery = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+
+function getThemePref() {
+  const saved = localStorage.getItem("cs_theme") || "auto";
+  return THEME_CYCLE.includes(saved) ? saved : "auto";
+}
+
+function resolveTheme(pref) {
+  if (pref === "light" || pref === "dark") return pref;
+  return colorSchemeQuery && !colorSchemeQuery.matches ? "light" : "dark";
+}
+
+function syncThemeColorMeta() {
+  if (!el.themeColorMeta) return;
+  if (state.playerOpen) {
+    el.themeColorMeta.setAttribute("content", "#111011");
+    return;
+  }
+  const resolved = document.documentElement.dataset.theme || "dark";
+  el.themeColorMeta.setAttribute("content", resolved === "light" ? "#ffffff" : "#000000");
+}
+
+function updateThemeUI(pref) {
+  const label = THEME_LABELS[pref] || "Auto";
+  [el.themeToggleBtn, el.stickyThemeBtn].forEach((btn) => {
+    if (!btn) return;
+    const span = btn.querySelector(".theme-pill-label");
+    if (span) span.textContent = label;
+    btn.setAttribute("aria-label", `Appearance: ${label}`);
+  });
+  if (el.cycleThemeFromMenuBtn) {
+    el.cycleThemeFromMenuBtn.textContent = `Appearance: ${label}`;
+  }
+}
+
+function applyTheme(pref, { announce = false } = {}) {
+  const valid = THEME_CYCLE.includes(pref) ? pref : "auto";
+  localStorage.setItem("cs_theme", valid);
+  const resolved = resolveTheme(valid);
+  document.documentElement.dataset.theme = resolved;
+  document.documentElement.dataset.themePref = valid;
+  updateThemeUI(valid);
+  syncThemeColorMeta();
+  if (announce) {
+    const modeDesc = valid === "auto" ? `Auto (${THEME_LABELS[resolved]})` : THEME_LABELS[valid];
+    showToast(`Appearance: ${modeDesc}`);
+  }
+}
+
+function cycleTheme() {
+  const cur = getThemePref();
+  const next = THEME_CYCLE[(THEME_CYCLE.indexOf(cur) + 1) % THEME_CYCLE.length];
+  applyTheme(next, { announce: true });
+}
+
 function openPlayerSheet() {
   state.playerOpen = true;
   el.playerSheet.classList.add("open");
   el.playerSheet.setAttribute("aria-hidden", "false");
   document.body.style.overflow = "hidden";
+  syncThemeColorMeta();
 }
 
 function closePlayerSheet() {
@@ -550,6 +612,7 @@ function closePlayerSheet() {
   el.playerSheet.style.transform = "";
   el.playerSheet.setAttribute("aria-hidden", "true");
   document.body.style.overflow = "";
+  syncThemeColorMeta();
 }
 
 function toggleNotesMode(force) {
@@ -567,10 +630,51 @@ function updateFavoriteIcon() {
   el.favoriteIcon.setAttribute("fill", fav ? "currentColor" : "none");
 }
 
+const COOLDOWN_KEY = "cs_dl_cooldowns";
+
+function readCooldowns() {
+  try {
+    return JSON.parse(localStorage.getItem(COOLDOWN_KEY) || "{}");
+  } catch {
+    return {};
+  }
+}
+
+function getCooldownUntil(mixId) {
+  if (!mixId) return 0;
+  const map = readCooldowns();
+  const ts = Number(map[mixId] || 0);
+  if (ts > Date.now()) return ts;
+  if (ts > 0) {
+    delete map[mixId];
+    localStorage.setItem(COOLDOWN_KEY, JSON.stringify(map));
+  }
+  return 0;
+}
+
+function setCooldownUntil(mixId, nextAllowedAt) {
+  if (!mixId || !nextAllowedAt) return;
+  const ts = typeof nextAllowedAt === "number" ? nextAllowedAt : Date.parse(nextAllowedAt);
+  if (!Number.isFinite(ts) || ts <= Date.now()) return;
+  const map = readCooldowns();
+  map[mixId] = ts;
+  localStorage.setItem(COOLDOWN_KEY, JSON.stringify(map));
+}
+
+function formatCooldownRemaining(untilMs) {
+  const sec = Math.max(60, Math.ceil((untilMs - Date.now()) / 1000));
+  const hrs = Math.floor(sec / 3600);
+  const mins = Math.floor((sec % 3600) / 60);
+  if (hrs > 0) return `${hrs}h ${mins}m`;
+  return `${mins}m`;
+}
+
 function updateDownloadButtons() {
   const mix = currentMix();
   const allowed = state.downloadsEnabled !== false;
   const canDownload = Boolean(allowed && mix && mix.hasAudio && state.r2Configured);
+  const cooldownUntil = mix ? getCooldownUntil(mix.id) : 0;
+  const onCooldown = cooldownUntil > Date.now();
 
   el.downloadMixBtn.classList.toggle("hidden", !allowed);
   el.compactDownloadBtn.classList.toggle("hidden", !allowed);
@@ -582,12 +686,21 @@ function updateDownloadButtons() {
 
   el.downloadMixBtn.classList.toggle("downloading", state.isDownloading);
   el.compactDownloadBtn.classList.toggle("downloading", state.isDownloading);
+  el.downloadMixBtn.classList.toggle("downloaded", !state.isDownloading && onCooldown);
+  el.compactDownloadBtn.classList.toggle("downloaded", !state.isDownloading && onCooldown);
 
-  if (mix && mix.hasAudio) {
+  if (mix && mix.hasAudio && onCooldown) {
+    const rem = formatCooldownRemaining(cooldownUntil);
+    el.downloadFromMenuBtn.textContent = `Downloaded \u00b7 Available in ${rem}`;
+    el.downloadMixBtn.title = `Available again in ${rem}`;
+    el.compactDownloadBtn.title = `Available again in ${rem}`;
+  } else if (mix && mix.hasAudio) {
     const parts = [formatSize(mix.audioSize), formatCodecShort(mix.audioMime)].filter(Boolean);
     el.downloadFromMenuBtn.textContent = parts.length
-      ? `Download for Offline (${parts.join(" · ")})`
+      ? `Download for Offline (${parts.join(" \u00b7 ")})`
       : "Download for Offline Listening";
+    el.downloadMixBtn.title = "Download for Offline";
+    el.compactDownloadBtn.title = "Download for Offline";
   } else {
     el.downloadFromMenuBtn.textContent = "Download for Offline Listening";
   }
@@ -601,6 +714,11 @@ async function downloadCurrentMix() {
   }
   if (state.downloadsEnabled === false) {
     showToast("Offline downloads are currently disabled");
+    return;
+  }
+  const existingCooldown = getCooldownUntil(mix.id);
+  if (existingCooldown > Date.now()) {
+    showToast(`Already downloaded \u2014 available again in ${formatCooldownRemaining(existingCooldown)}`);
     return;
   }
   if (state.isDownloading) return;
@@ -619,7 +737,14 @@ async function downloadCurrentMix() {
       return;
     }
     if (res.status === 429) {
-      showToast("Download rate limit reached — please wait a few minutes");
+      const err = await res.json().catch(() => ({}));
+      if (err.error === "DOWNLOAD_LIMIT_24H") {
+        setCooldownUntil(mix.id, err.nextAllowedAt);
+        const rem = err.nextAllowedAt ? ` (${formatCooldownRemaining(Date.parse(err.nextAllowedAt))} left)` : "";
+        showToast(`1 download per mix every 24h${rem}`);
+        return;
+      }
+      showToast("Download rate limit reached \u2014 please wait a few minutes");
       return;
     }
     if (res.status === 403) {
@@ -636,6 +761,10 @@ async function downloadCurrentMix() {
       throw new Error(data.error || "Download unavailable");
     }
 
+    if (data.nextAllowedAt) {
+      setCooldownUntil(mix.id, data.nextAllowedAt);
+    }
+
     const a = document.createElement("a");
     a.href = data.downloadUrl;
     if (data.filename) a.download = data.filename;
@@ -647,13 +776,6 @@ async function downloadCurrentMix() {
 
     const sizeTxt = formatSize(data.audioSize || mix.audioSize);
     showToast(sizeTxt ? `Downloading ${mix.title} (${sizeTxt})` : `Downloading ${mix.title}`);
-
-    el.downloadMixBtn.classList.add("downloaded");
-    el.compactDownloadBtn.classList.add("downloaded");
-    setTimeout(() => {
-      el.downloadMixBtn.classList.remove("downloaded");
-      el.compactDownloadBtn.classList.remove("downloaded");
-    }, 2200);
   } catch (err) {
     showToast(err.message || "Could not start download");
   } finally {
@@ -1030,6 +1152,12 @@ el.openNotesFromMenuBtn.addEventListener("click", () => {
   el.moreMenuDrawer.classList.add("hidden");
   toggleNotesMode(true);
 });
+el.cycleThemeFromMenuBtn?.addEventListener("click", cycleTheme);
+el.themeToggleBtn?.addEventListener("click", cycleTheme);
+el.stickyThemeBtn?.addEventListener("click", cycleTheme);
+colorSchemeQuery?.addEventListener("change", () => {
+  if (getThemePref() === "auto") applyTheme("auto");
+});
 
 el.lockoutRetryBtn.addEventListener("click", checkStatusAndLoad);
 
@@ -1140,6 +1268,7 @@ el.audio.addEventListener("error", async () => {
 });
 
 // Init
+applyTheme(getThemePref());
 setupScrubber();
 setupVolumeBar();
 setupSwipeDismiss();

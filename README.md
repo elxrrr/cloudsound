@@ -1,49 +1,113 @@
-# CloudSound
+<p align="center">
+  <img src="public/icon.svg" width="96" height="96" alt="CloudSound" />
+</p>
 
-An Apple Music-style PWA for hosting and streaming DJ mixes on Cloudflare Workers, Workers Static Assets, D1, and R2—locked down to stay strictly within Cloudflare's free tier.
+<h1 align="center">CloudSound</h1>
 
-- **Player**: `https://<your-worker>.workers.dev`
-- **Mix Studio (Admin)**: `https://<your-worker>.workers.dev/admin` (manual navigation, gated behind Cloudflare Zero Trust Access)
+<p align="center">
+  Self-hosted DJ mix streaming &amp; offline PWA built on Cloudflare Workers, D1, R2, and Zero Trust Access — engineered to look like Apple Music and stay strictly within Cloudflare's $0 free tier.
+</p>
 
-## Free-Tier Guardrails
-CloudSound tracks usage in D1 (`usage_daily`) and enforces hard lockouts well below Cloudflare's free limits:
+## Screenshots
 
-| Resource | Cloudflare Free Tier | CloudSound Hard Cap | Behavior when reached |
-|---|---|---|---|
-| R2 Storage | 10 GB-month / mo | **8.5 GB** | Blocks new uploads (`507`) |
-| R2 Class A Ops | 1,000,000 / mo | **700,000 / mo** | Blocks writes/uploads (`429`) |
-| R2 Class B Ops | 10,000,000 / mo | **7,500,000 / mo** | Locks `/media/*` playback (`503`) until next UTC month |
-| R2 Class B Daily Burst | — | **70,000 / day** | Locks `/media/*` playback (`503`) until 00:00 UTC |
-| Daily Bandwidth | Unmetered egress | **50 GiB / day** | Locks `/media/*` playback (`503`) until 00:00 UTC |
-| Worker API/Media Requests | 100,000 / day | **75,000 / day** | Locks `/media/*` & catalog API (`503`) until 00:00 UTC |
-| Static Assets (UI) | Unlimited | Unlimited | Always served free; shows lockout screen if paused |
+<table>
+  <tr>
+    <th align="center">Light Mode</th>
+    <th align="center">Dark Mode</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshot-light.png" width="250" alt="CloudSound Light Mode" /></td>
+    <td align="center"><img src="docs/screenshot-dark.png" width="250" alt="CloudSound Dark Mode" /></td>
+  </tr>
+</table>
 
-## Zero Trust Admin & Anti-Abuse Protections
-- **Cloudflare Zero Trust Access**: `/admin`, `/admin.html`, `/admin.js`, and `/api/admin/*` are gated by Cloudflare Access (OTP email policy) and cryptographically verified inside the Worker via RS256 JWKS (`Cf-Access-Jwt-Assertion`).
-- **Rate Limiting & Signed URLs**: Per-IP Workers Rate Limiting (`RL_API`, `RL_STREAM`, `RL_DOWNLOAD`, `RL_ART`) runs before D1/R2 reads; audio playback and offline download URLs require short-lived `/24` or `/48` IP-prefix-bound HMAC tokens (`?t=...`); streaming HTTP `206` Ranges are clamped to 4 MiB chunks; cross-site audio hotlinking (`Sec-Fetch-Site: cross-site`) is blocked (`403`).
-- **Offline Downloads**: Listeners can download mixes directly from the Player Sheet, Notes view, or `•••` menu when enabled (toggleable in Studio under **Allow Offline Downloads**).
+## How It Works
 
-## Audio Format Tip for iOS & macOS
-iOS Safari and macOS natively accelerate **256 kbps AAC (`afconvert -f m4af -d aac -b 256000`)** inside `.m4a` containers (around 115 MB per hour, fast HTTP Range seeking, universal AirPlay & Lock Screen support). FLAC works on macOS Safari/Chrome and newer iOS versions, though file sizes are ~4–5x larger against the 8.5 GB storage cap.
+1. **Cloudflare Worker + Static Assets** serves the Apple Music-inspired PWA (`/`), handles signed streaming/download media endpoints (`/media/*`), and enforces free-tier caps before touching R2.
+2. **Cloudflare D1** stores mix metadata, timestamped track listings, daily/monthly usage counters (`usage_daily`), kill-switch settings, and per-user download cooldown grants (`download_grants`).
+3. **Cloudflare R2** holds audio masters (AAC/M4A, Opus, FLAC, MP3, WAV) and auto-resized 1400px artwork with HTTP `206` byte-range streaming and zero egress fees.
+4. **Cloudflare Zero Trust Access** gates the hidden `/admin` Studio and all `/api/admin/*` endpoints behind cryptographic `Cf-Access-Jwt-Assertion` RS256 verification against your team's JWKS certs — with no admin links exposed anywhere on the public frontend.
 
-## Setup & Deployment
-1. Copy the template config (`wrangler.jsonc` is gitignored so your Cloudflare IDs stay private):
+## Features
+
+- **Apple Music-Inspired PWA**: "Recently Added" cover grid, floating Liquid Glass bottom dock & mini-player, full-screen Now Playing sheet with ambient artwork glow, swipe-to-dismiss, AirPlay picker, Web Share, and lock-screen `MediaSession` controls.
+- **Auto / Light / Dark Appearance**: Automatically follows macOS & iOS `prefers-color-scheme`, plus a manual `Auto → Light → Dark` toggle saved locally.
+- **Notes & Interactive Tracklist**: Replaces the bottom-left lyrics button with mix liner notes, codec/bitrate chips, and a timestamped tracklist — tap any track to jump straight to that timestamp.
+- **Abuse-Resistant Offline Downloads**: Listeners can download mixes for offline playback, strictly capped at **1 download per mix per user every 24 hours**.
+- **Hidden Studio Dashboard (`/admin`)**: Drag-and-drop artwork (auto-resized + ambient color extraction), chunked 10 MiB R2 multipart uploads for >50 MiB mixes, bulk tracklist parser (`00:00 Artist - Track`), live quota bars, and instant kill switches.
+
+## Zero-Cost Cloudflare Free Tier & Anti-Abuse Guardrails
+
+Every threshold is enforced server-side below Cloudflare's free-tier limits so traffic spikes automatically lock out streaming (`HTTP 503`) rather than incurring charges:
+
+| Guardrail | CloudSound Hard Cap | Cloudflare Free Tier | Protection Mechanism |
+| --- | --- | --- | --- |
+| **R2 Storage** | `8.5 GiB` | `10 GB-month` | Reserved storage + in-flight multipart upload check before accepting uploads |
+| **Monthly Class B Reads** | `7,500,000 / mo` | `10,000,000 / mo` | D1 usage ledger + Edge Cache for artwork (`immutable`, 1-year `Cache-Control`) |
+| **Monthly Class A Writes** | `700,000 / mo` | `1,000,000 / mo` | Checked before artwork/audio PUTs and multipart part uploads |
+| **Daily Worker / D1 Budget** | `75,000 req / day` | `100,000 req / day` | Daily UTC counter with automatic reset countdown shown to listeners |
+| **Daily Bandwidth Cap** | `50 GiB / day` | Unlimited R2 egress | Prevents automated scraping or sustained bandwidth abuse |
+| **Streaming Range Chunks** | `4 MiB / chunk` | `128 MiB` Worker memory | HTTP `206 Partial Content` slicing + IP-prefix HMAC tokens (`?t=...`) + cross-site `Sec-Fetch-Site` hotlink block |
+| **Offline Download Limit** | `1 / mix / user / 24h` | Custom anti-abuse rule | D1 `download_grants` ledger keyed by **both** signed `HttpOnly` cookie (`cs_dl_id`) AND HMAC-hashed IP + per-token `jti` verification |
+| **Edge Rate Limiters** | `60` API / `45` stream / `4` download / `90` art per min | Cloudflare Rate Limiting | Per-IP sliding-window bindings (`RL_API`, `RL_STREAM`, `RL_DOWNLOAD`, `RL_ART`) |
+
+## Quick Start
+
+1. **Clone and configure Wrangler**
    ```bash
+   git clone https://github.com/elxrrr/cloudsound.git
+   cd cloudsound
    cp wrangler.example.jsonc wrangler.jsonc
    ```
-2. Create a Cloudflare D1 database (`cloudsound-db`) and apply migrations:
+   > Keep `wrangler.jsonc` local only — it is gitignored so your D1 ID, Access AUD, and team domain are never committed.
+
+2. **Create D1 database & R2 bucket**
    ```bash
    npx wrangler d1 create cloudsound-db
+   npx wrangler r2 bucket create cloudsound-media
+   ```
+   Paste the returned `database_id` into `wrangler.jsonc`.
+
+3. **Apply database migrations**
+   ```bash
    npx wrangler d1 migrations apply cloudsound-db --remote
    ```
-3. Enable R2 in the [Cloudflare R2 Overview](https://dash.cloudflare.com/?to=/:account/r2/overview) and create a private bucket named `cloudsound-media` (do not enable public `r2.dev`).
-4. Configure Cloudflare Zero Trust Access in front of `/admin`, `/admin.html`, `/admin.js`, and `/api/admin`, then put your `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` values in `wrangler.jsonc`.
-5. Set Worker secrets (`ADMIN_PASSCODE` fallback / `MEDIA_SIGNING_SECRET` for signed media tokens; never commit secrets to `wrangler.jsonc`):
-   ```bash
-   npx wrangler secret put ADMIN_PASSCODE --name cloudsound
-   npx wrangler secret put MEDIA_SIGNING_SECRET --name cloudsound
-   ```
-6. Deploy:
+   This applies `migrations/0001_init.sql` (mixes, usage counters, settings) and `migrations/0002_download_limits.sql` (24-hour download cooldown ledger).
+
+4. **Configure Studio authentication & secrets**
+   - **Recommended:** Put `<your-worker-subdomain>/admin` and `<your-worker-subdomain>/api/admin/*` behind **Cloudflare Zero Trust Access**, then set `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` in `wrangler.jsonc`.
+   - **Optional signing secret & fallback passcode:**
+     ```bash
+     npx wrangler secret put MEDIA_SIGNING_SECRET
+     npx wrangler secret put ADMIN_PASSCODE   # Only used if Zero Trust Access vars are unset
+     ```
+
+5. **Deploy**
    ```bash
    npx wrangler deploy
    ```
+
+## Project Layout
+
+```text
+.
+├── README.md
+├── docs/
+│   ├── screenshot-light.png
+│   └── screenshot-dark.png
+├── migrations/
+│   ├── 0001_init.sql
+│   └── 0002_download_limits.sql
+├── public/
+│   ├── admin.html
+│   ├── admin.js
+│   ├── app.js
+│   ├── icon.svg
+│   ├── index.html
+│   ├── manifest.webmanifest
+│   ├── styles.css
+│   └── sw.js
+├── src/
+│   └── worker.js
+└── wrangler.example.jsonc
+```
