@@ -1,0 +1,670 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>CloudSound Studio</title>
+  <meta name="theme-color" content="#000000" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <style>
+    :root {
+      --bg: #000000;
+      --card: #141416;
+      --card-border: rgba(255, 255, 255, 0.1);
+      --input-bg: rgba(255, 255, 255, 0.07);
+      --text: #ffffff;
+      --muted: rgba(255, 255, 255, 0.62);
+      --red: #fa2d48;
+      --green: #30d158;
+      --amber: #ffd166;
+      --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font);
+      -webkit-font-smoothing: antialiased;
+      min-height: 100dvh;
+    }
+    .hidden { display: none !important; }
+    button, input, textarea, select { font-family: inherit; }
+
+    /* Top Nav */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(14, 14, 16, 0.82);
+      backdrop-filter: blur(24px) saturate(180%);
+      -webkit-backdrop-filter: blur(24px) saturate(180%);
+      border-bottom: 0.5px solid var(--card-border);
+    }
+    .topbar-inner {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 12px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      color: #fff;
+      font-weight: 700;
+      font-size: 18px;
+      letter-spacing: -0.02em;
+    }
+    .brand img { width: 28px; height: 28px; border-radius: 7px; }
+    .topbar-actions { display: flex; align-items: center; gap: 10px; }
+
+    /* Buttons */
+    .btn {
+      border: none;
+      border-radius: 99px;
+      padding: 9px 16px;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: opacity 0.15s ease, transform 0.15s ease;
+    }
+    .btn:active { transform: scale(0.97); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary { background: var(--red); color: #fff; }
+    .btn-secondary { background: rgba(255, 255, 255, 0.1); color: #fff; border: 0.5px solid var(--card-border); }
+    .btn-danger { background: rgba(255, 69, 58, 0.16); color: #ff6961; border: 0.5px solid rgba(255, 69, 58, 0.3); }
+    .btn-sm { padding: 6px 12px; font-size: 12.5px; }
+    .zt-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 99px;
+      font-size: 12px;
+      font-weight: 600;
+      background: rgba(48, 209, 88, 0.16);
+      color: var(--green);
+      border: 0.5px solid rgba(48, 209, 88, 0.35);
+      max-width: 240px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Login Gate */
+    .login-wrap {
+      min-height: 100dvh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .login-card {
+      width: 100%;
+      max-width: 380px;
+      padding: 28px 24px;
+      border-radius: 24px;
+      background: var(--card);
+      border: 0.5px solid var(--card-border);
+      text-align: center;
+    }
+    .login-card img { width: 52px; height: 52px; border-radius: 13px; margin-bottom: 14px; }
+    .login-card h1 { margin: 0 0 6px; font-size: 22px; letter-spacing: -0.02em; }
+    .login-card p { margin: 0 0 20px; font-size: 14px; color: var(--muted); }
+    .login-card input {
+      width: 100%;
+      height: 44px;
+      padding: 0 14px;
+      border-radius: 12px;
+      border: 0.5px solid rgba(255, 255, 255, 0.16);
+      background: var(--input-bg);
+      color: #fff;
+      font-size: 15px;
+      margin-bottom: 12px;
+      outline: none;
+    }
+    .login-error { color: #ff6961; font-size: 13px; margin: 8px 0 0; }
+
+    /* Main Container */
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 22px 20px 64px;
+      display: flex;
+      flex-direction: column;
+      gap: 22px;
+    }
+
+    .card {
+      background: var(--card);
+      border: 0.5px solid var(--card-border);
+      border-radius: 20px;
+      padding: 20px;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 16px;
+      flex-wrap: wrap;
+    }
+    .card-header h2 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
+    .muted { color: var(--muted); font-size: 13px; }
+
+    /* R2 Pending Banner */
+    .r2-banner {
+      padding: 16px 18px;
+      border-radius: 18px;
+      background: rgba(255, 209, 102, 0.1);
+      border: 0.5px solid rgba(255, 209, 102, 0.38);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .r2-banner strong { display: block; color: var(--amber); margin-bottom: 4px; font-size: 14.5px; }
+    .r2-banner p { margin: 0; font-size: 13px; color: rgba(255, 255, 255, 0.8); line-height: 1.4; }
+    .r2-banner code { background: rgba(255,255,255,0.1); padding: 1px 6px; border-radius: 5px; }
+
+    /* Quota Grid */
+    .quota-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .quota-box {
+      padding: 14px;
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 0.5px solid rgba(255, 255, 255, 0.08);
+    }
+    .quota-label { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .quota-val { font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; margin-bottom: 8px; }
+    .progress-track {
+      height: 6px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.1);
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--green);
+      border-radius: 99px;
+      transition: width 0.3s ease;
+    }
+    .progress-fill.warn { background: var(--amber); }
+    .progress-fill.crit { background: var(--red); }
+
+    .lockout-bar {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding-top: 12px;
+      border-top: 0.5px solid rgba(255, 255, 255, 0.08);
+    }
+    .lockout-bar input[type="text"] {
+      flex: 1;
+      min-width: 200px;
+      height: 36px;
+      padding: 0 12px;
+      border-radius: 10px;
+      border: 0.5px solid rgba(255, 255, 255, 0.14);
+      background: var(--input-bg);
+      color: #fff;
+      font-size: 13.5px;
+    }
+    .switch-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    /* Studio Grid */
+    .studio-layout {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 22px;
+    }
+    @media (min-width: 960px) {
+      .studio-layout {
+        grid-template-columns: 360px 1fr;
+        align-items: start;
+      }
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .field { display: flex; flex-direction: column; gap: 6px; }
+    .field.full { grid-column: 1 / -1; }
+    .field label { font-size: 12.5px; font-weight: 600; color: var(--muted); }
+    .field input[type="text"],
+    .field input[type="number"],
+    .field textarea {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 0.5px solid rgba(255, 255, 255, 0.14);
+      background: var(--input-bg);
+      color: #fff;
+      font-size: 14px;
+      outline: none;
+    }
+    .field textarea { min-height: 104px; resize: vertical; line-height: 1.45; }
+    .field input:focus, .field textarea:focus { border-color: rgba(250, 45, 72, 0.65); }
+
+    /* Live Apple Music Preview */
+    .preview-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .preview-player {
+      border-radius: 18px;
+      padding: 16px;
+      border: 0.5px solid rgba(255, 255, 255, 0.14);
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      transition: background 0.3s ease;
+    }
+    .preview-art {
+      width: 72px;
+      height: 72px;
+      border-radius: 10px;
+      object-fit: cover;
+      background: rgba(255, 255, 255, 0.08);
+      border: 0.5px solid rgba(255, 255, 255, 0.15);
+      flex-shrink: 0;
+    }
+    .preview-meta { min-width: 0; flex: 1; }
+    .preview-title { font-size: 16px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .preview-artist { font-size: 13.5px; color: rgba(255, 255, 255, 0.7); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+    .preview-sub { font-size: 12px; color: rgba(255, 255, 255, 0.5); margin-top: 4px; }
+
+    .dropzone {
+      border: 1px dashed rgba(255, 255, 255, 0.22);
+      border-radius: 14px;
+      padding: 14px;
+      text-align: center;
+      background: rgba(255, 255, 255, 0.03);
+      cursor: pointer;
+      font-size: 13px;
+      color: var(--muted);
+      transition: border-color 0.2s ease, background 0.2s ease;
+    }
+    .dropzone.dragover {
+      border-color: var(--red);
+      background: rgba(250, 45, 72, 0.1);
+      color: #fff;
+    }
+    .color-row { display: flex; gap: 10px; align-items: center; }
+    .color-row input[type="color"] {
+      width: 36px; height: 32px; border: none; border-radius: 8px; background: none; cursor: pointer; padding: 0;
+    }
+
+    /* Tracklist Builder */
+    .tracklist-builder {
+      margin-top: 16px;
+      padding-top: 16px;
+      border-top: 0.5px solid rgba(255, 255, 255, 0.08);
+    }
+    .track-edit-row {
+      display: grid;
+      grid-template-columns: 86px 1fr 1fr auto;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+    @media (max-width: 640px) {
+      .track-edit-row { grid-template-columns: 80px 1fr; }
+    }
+    .track-edit-row input {
+      padding: 8px 10px;
+      border-radius: 10px;
+      border: 0.5px solid rgba(255, 255, 255, 0.14);
+      background: var(--input-bg);
+      color: #fff;
+      font-size: 13px;
+    }
+
+    /* Existing Mixes Table/List */
+    .mix-list { display: flex; flex-direction: column; gap: 8px; }
+    .mix-list-item {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 12px;
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 0.5px solid rgba(255, 255, 255, 0.07);
+      flex-wrap: wrap;
+    }
+    .mix-list-item img, .mix-list-ph {
+      width: 46px; height: 46px; border-radius: 8px; object-fit: cover; background: rgba(255,255,255,0.08); flex-shrink: 0;
+    }
+    .mix-list-info { flex: 1; min-width: 180px; }
+    .mix-list-title { font-size: 15px; font-weight: 600; }
+    .mix-list-sub { font-size: 12.5px; color: var(--muted); }
+    .badge {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 99px;
+      background: rgba(48, 209, 88, 0.15);
+      color: var(--green);
+      margin-left: 6px;
+    }
+    .badge.draft { background: rgba(255, 255, 255, 0.12); color: var(--muted); }
+
+    .upload-progress-wrap {
+      margin-top: 8px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.05);
+    }
+    .toast {
+      position: fixed;
+      top: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 99;
+      padding: 10px 18px;
+      border-radius: 99px;
+      background: rgba(44, 44, 48, 0.95);
+      border: 0.5px solid rgba(255, 255, 255, 0.18);
+      font-size: 13.5px;
+      font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+  <!-- Session Verification Boot Screen -->
+  <div id="bootView" class="login-wrap">
+    <div class="login-card">
+      <img src="/icon.svg" alt="CloudSound" />
+      <h1>CloudSound Studio</h1>
+      <p style="margin-bottom:0;">Verifying session...</p>
+    </div>
+  </div>
+
+  <!-- Zero Trust Expired / Sign-In Prompt -->
+  <div id="accessExpiredView" class="login-wrap hidden">
+    <div class="login-card">
+      <img src="/icon.svg" alt="CloudSound" />
+      <h1>CloudSound Studio</h1>
+      <p>Protected by Cloudflare Zero Trust Access. Sign in with your authorized email to continue.</p>
+      <button type="button" id="accessSignInBtn" class="btn btn-primary" style="width:100%;height:44px;font-size:15px;" onclick="window.location.reload()">Sign in with Cloudflare Access</button>
+      <div style="margin-top:14px;">
+        <a href="/" style="color:var(--muted);font-size:13px;text-decoration:none;">&larr; Back to CloudSound Player</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Fallback Passcode Login Gate (when Zero Trust Access is inactive) -->
+  <div id="loginView" class="login-wrap hidden">
+    <form id="loginForm" class="login-card">
+      <img src="/icon.svg" alt="CloudSound" />
+      <h1>CloudSound Studio</h1>
+      <p>Enter your admin passcode to manage mixes, artwork, tracklists, and free-tier lockouts.</p>
+      <input id="passcodeInput" type="password" placeholder="Admin passcode" autocomplete="current-password" required />
+      <button type="submit" class="btn btn-primary" style="width:100%;height:44px;font-size:15px;">Unlock Studio</button>
+      <div id="loginError" class="login-error hidden"></div>
+      <div style="margin-top:14px;">
+        <a href="/" style="color:var(--muted);font-size:13px;text-decoration:none;">&larr; Back to CloudSound Player</a>
+      </div>
+    </form>
+  </div>
+
+  <!-- Studio Dashboard -->
+  <div id="studioView" class="hidden">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a href="/" class="brand">
+          <img src="/icon.svg" alt="" />
+          <span>CloudSound Studio</span>
+        </a>
+        <div class="topbar-actions">
+          <span id="accessUserBadge" class="zt-badge hidden"></span>
+          <a href="/" class="btn btn-secondary btn-sm">Open Player</a>
+          <button id="logoutBtn" class="btn btn-secondary btn-sm">Log Out</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <!-- R2 Pending Setup Alert -->
+      <div id="r2PendingBanner" class="r2-banner hidden">
+        <div>
+          <strong>Action Needed: Enable Cloudflare R2 for Audio &amp; Artwork Uploads</strong>
+          <p>
+            Your mixes metadata &amp; free-tier guardrails are live on D1, but R2 isn't enabled on this Cloudflare account yet.
+            Enable R2 once in the Dashboard (10 GB/mo + 10M Class B ops + egress are free), then create bucket <code>cloudsound-media</code> and attach it as <code>MEDIA</code>.
+          </p>
+        </div>
+        <a href="https://dash.cloudflare.com/?to=/:account/r2/overview" target="_blank" rel="noopener" class="btn btn-primary btn-sm">Enable R2 in Dashboard &rarr;</a>
+      </div>
+
+      <!-- Free-Tier Protection Panel -->
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2>Free-Tier Protection &amp; Hard Lockout</h2>
+            <span class="muted">The Worker automatically locks out below Cloudflare's free-tier limits so bills stay $0.</span>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button id="cleanupPendingBtn" class="btn btn-secondary btn-sm">Cleanup Stale Uploads</button>
+            <button id="refreshUsageBtn" class="btn btn-secondary btn-sm">Refresh</button>
+          </div>
+        </div>
+
+        <div class="quota-grid">
+          <div class="quota-box">
+            <div class="quota-label">R2 Storage (Cap 8.5 GB / Free 10 GB)</div>
+            <div id="qStorageVal" class="quota-val">—</div>
+            <div class="progress-track"><div id="qStorageBar" class="progress-fill"></div></div>
+          </div>
+          <div class="quota-box">
+            <div class="quota-label">Monthly Class B Reads (Cap 7.5M / Free 10M)</div>
+            <div id="qClassBMonthVal" class="quota-val">—</div>
+            <div class="progress-track"><div id="qClassBMonthBar" class="progress-fill"></div></div>
+          </div>
+          <div class="quota-box">
+            <div class="quota-label">Monthly Class A Writes (Cap 700k / Free 1M)</div>
+            <div id="qClassAMonthVal" class="quota-val">—</div>
+            <div class="progress-track"><div id="qClassAMonthBar" class="progress-fill"></div></div>
+          </div>
+          <div class="quota-box">
+            <div class="quota-label">Daily Worker Requests (Cap 75k / Free 100k)</div>
+            <div id="qWorkerDayVal" class="quota-val">—</div>
+            <div class="progress-track"><div id="qWorkerDayBar" class="progress-fill"></div></div>
+          </div>
+          <div class="quota-box">
+            <div class="quota-label">Daily Bandwidth (Cap 50 GB / day)</div>
+            <div id="qBandwidthDayVal" class="quota-val">—</div>
+            <div class="progress-track"><div id="qBandwidthDayBar" class="progress-fill"></div></div>
+          </div>
+        </div>
+
+        <div class="lockout-bar">
+          <label class="switch-label">
+            <input id="manualLockoutToggle" type="checkbox" />
+            <span>Emergency Kill Switch (Lock Public Playback)</span>
+          </label>
+          <label class="switch-label">
+            <input id="downloadsEnabledToggle" type="checkbox" checked />
+            <span>Allow Offline Downloads</span>
+          </label>
+          <input id="lockoutMessageInput" type="text" placeholder="Optional custom lockout message..." />
+          <button id="saveLockoutBtn" class="btn btn-secondary btn-sm">Save Controls</button>
+        </div>
+      </section>
+
+      <!-- Mix Catalog -->
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2>Your Mixes</h2>
+            <span class="muted">Select a mix to edit its description, artwork, audio file, or timestamped tracklist.</span>
+          </div>
+          <button id="newMixBtn" class="btn btn-primary btn-sm">+ New Mix</button>
+        </div>
+        <div id="mixList" class="mix-list"></div>
+      </section>
+
+      <!-- Mix Editor & Uploader -->
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 id="editorHeading">Create New Mix</h2>
+            <span id="editorSubheading" class="muted">Fill out mix details, save, then upload artwork &amp; audio.</span>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <a id="openInPlayerLink" href="/" target="_blank" class="btn btn-secondary btn-sm hidden">Open in Player</a>
+            <button id="deleteMixBtn" class="btn btn-danger btn-sm hidden">Delete Mix</button>
+          </div>
+        </div>
+
+        <div class="studio-layout">
+          <!-- Left Column: Live Preview & Media Uploaders -->
+          <div class="preview-stack">
+            <div id="previewCard" class="preview-player" style="background:linear-gradient(135deg,#2c1518,#0d0c0e)">
+              <img id="previewArtImg" class="preview-art hidden" alt="" />
+              <div id="previewArtPh" class="preview-art"></div>
+              <div class="preview-meta">
+                <div id="previewTitle" class="preview-title">Untitled Mix</div>
+                <div id="previewArtist" class="preview-artist">DJ / Artist</div>
+                <div id="previewSub" class="preview-sub">Ready to publish</div>
+              </div>
+            </div>
+
+            <div class="color-row">
+              <label class="muted" style="flex:1;">Ambient Glow Colors</label>
+              <input id="accentColorInput" type="color" value="#2c1518" title="Primary glow" />
+              <input id="accentSecondaryInput" type="color" value="#0d0c0e" title="Secondary glow" />
+            </div>
+
+            <!-- Artwork Upload -->
+            <div>
+              <div id="artDropzone" class="dropzone">
+                <strong style="display:block;color:#fff;margin-bottom:3px;">Album Artwork</strong>
+                <span id="artStatusText">Drop JPG/PNG/WebP or click to select (auto-resized to 1400px &amp; extracts glow colors)</span>
+                <input id="artFileInput" type="file" accept="image/*" class="hidden" />
+              </div>
+            </div>
+
+            <!-- Audio Upload -->
+            <div>
+              <div id="audioDropzone" class="dropzone">
+                <strong style="display:block;color:#fff;margin-bottom:3px;">Mix Audio File</strong>
+                <span id="audioStatusText">Drop AAC/M4A/Opus/FLAC/MP3 or click to select (uses chunked R2 multipart over 50 MB)</span>
+                <input id="audioFileInput" type="file" accept="audio/*,.flac,.m4a,.aac,.opus,.ogg,.mp3,.wav" class="hidden" />
+              </div>
+              <div id="audioUploadProgress" class="upload-progress-wrap hidden">
+                <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:6px;">
+                  <span id="audioUploadLabel">Uploading...</span>
+                  <button id="abortUploadBtn" type="button" class="btn btn-danger btn-sm" style="padding:2px 8px;font-size:11px;">Cancel</button>
+                </div>
+                <div class="progress-track"><div id="audioUploadBar" class="progress-fill" style="background:var(--red);"></div></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right Column: Metadata & Tracklist -->
+          <form id="mixForm">
+            <div class="form-grid">
+              <div class="field">
+                <label for="fTitle">Mix Title *</label>
+                <input id="fTitle" type="text" placeholder="Late Night Terrace Mix" required />
+              </div>
+              <div class="field">
+                <label for="fArtist">DJ / Artist</label>
+                <input id="fArtist" type="text" placeholder="Your DJ Name" />
+              </div>
+              <div class="field">
+                <label for="fSubtitle">Subtitle</label>
+                <input id="fSubtitle" type="text" placeholder="Summer Session Vol. 4" />
+              </div>
+              <div class="field">
+                <label for="fSlug">URL Slug (auto if blank)</label>
+                <input id="fSlug" type="text" placeholder="late-night-terrace-mix" />
+              </div>
+              <div class="field">
+                <label for="fGenre">Genre / Vibe</label>
+                <input id="fGenre" type="text" placeholder="Deep House / UKG" />
+              </div>
+              <div class="field">
+                <label for="fRecordedAt">Recorded Date</label>
+                <input id="fRecordedAt" type="text" placeholder="Dec 2026" />
+              </div>
+              <div class="field full">
+                <label for="fDescription">Mix Description / Liner Notes</label>
+                <textarea id="fDescription" placeholder="Describe the set, gear used, mood, or venue..."></textarea>
+              </div>
+              <div class="field">
+                <label for="fDuration">Duration (seconds, auto-detected on audio upload)</label>
+                <input id="fDuration" type="number" min="0" step="1" value="0" />
+              </div>
+              <div class="field" style="justify-content:flex-end;">
+                <label class="switch-label" style="padding:10px 0;">
+                  <input id="fPublished" type="checkbox" checked />
+                  <span>Published (visible in Recently Added)</span>
+                </label>
+              </div>
+            </div>
+
+            <!-- Tracklist Builder -->
+            <div class="tracklist-builder">
+              <div class="card-header" style="margin-bottom:10px;">
+                <div>
+                  <h3 style="margin:0;font-size:15px;">Track Listing</h3>
+                  <span class="muted">Listeners can tap any track in the player to jump straight to that timestamp.</span>
+                </div>
+                <button id="addTrackRowBtn" type="button" class="btn btn-secondary btn-sm">+ Add Track</button>
+              </div>
+
+              <div id="trackRowsContainer"></div>
+
+              <details style="margin-top:10px;">
+                <summary class="muted" style="cursor:pointer;">Bulk Paste Tracklist (e.g. <code>00:00 Artist - Track</code>)</summary>
+                <textarea id="bulkTrackInput" style="width:100%;margin-top:8px;min-height:80px;padding:10px;border-radius:10px;border:0.5px solid rgba(255,255,255,0.14);background:var(--input-bg);color:#fff;font-size:13px;" placeholder="00:00 Floating Points - Birth4000&#10;05:30 Joy Orbison - Flight FM"></textarea>
+                <button id="parseBulkBtn" type="button" class="btn btn-secondary btn-sm" style="margin-top:6px;">Parse into Tracklist</button>
+              </details>
+            </div>
+
+            <div style="margin-top:18px;display:flex;gap:10px;justify-content:flex-end;">
+              <button id="saveMixBtn" type="submit" class="btn btn-primary">Save Mix Metadata</button>
+            </div>
+          </form>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/admin.js"></script>
+</body>
+</html>
