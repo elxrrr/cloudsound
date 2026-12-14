@@ -4,6 +4,8 @@ import { checkAudioName, inspectAudio } from "./admin-audio.js";
 
 const state = {
   mixes: [],
+  manual: [],
+  savingOrder: false,
   editingId: null,
   tracklist: [],
   r2Configured: false,
@@ -41,6 +43,8 @@ const el = {
   saveLockoutBtn: document.getElementById("saveLockoutBtn"),
   cleanupPendingBtn: document.getElementById("cleanupPendingBtn"),
   refreshUsageBtn: document.getElementById("refreshUsageBtn"),
+  orderStatus: document.getElementById("orderStatus"),
+  autoOrder: document.getElementById("autoOrderBtn"),
   mixList: document.getElementById("mixList"),
   newMixBtn: document.getElementById("newMixBtn"),
   editorHeading: document.getElementById("editorHeading"),
@@ -221,17 +225,57 @@ async function loadUsage() {
 async function loadMixes() {
   const data = await apiJson("/api/admin/mixes");
   state.mixes = data.mixes || [];
+  state.manual = data.manual || [];
   renderMixList();
 }
 
+async function changeOrder(from, to, focusClass) {
+  if (state.savingOrder || from === to && from !== null) return;
+  const reset = from === null;
+  const ids = reset ? [] : state.mixes.map(m => m.id);
+  if (!reset) ids.splice(to, 0, ids.splice(from, 1)[0]);
+  state.savingOrder = true;
+  el.orderStatus.textContent = "Saving order…";
+  el.autoOrder.disabled = true;
+  el.mixList.querySelectorAll(".move-mix button").forEach(b => b.disabled = true);
+  try {
+    await apiJson("/api/admin/mix-order", {
+      method: "PUT", body: JSON.stringify({ids, previous: state.manual})
+    });
+    if (reset) {
+      await loadMixes();
+    } else {
+      state.manual = ids;
+      state.mixes.splice(to, 0, state.mixes.splice(from, 1)[0]);
+      renderMixList();
+      if (focusClass) {
+        const row = el.mixList.children[to];
+        (row.querySelector(focusClass + ":enabled") || row.querySelector(".move-mix button:enabled"))?.focus();
+      }
+    }
+  } catch (err) {
+    try { await loadMixes(); } catch { renderMixList(); }
+    el.orderStatus.textContent = err.message;
+  } finally {
+    state.savingOrder = false;
+    el.autoOrder.disabled = false;
+  }
+}
+
+el.autoOrder.addEventListener("click", () => changeOrder(null, null));
+
 function renderMixList() {
+  el.autoOrder.classList.toggle("hidden", !state.manual.length);
+  el.orderStatus.textContent = state.manual.length
+    ? "Custom playback order. Changes save automatically."
+    : "Number order (001, 002, 003). Drag a handle or use the arrows to change playback order.";
   el.mixList.innerHTML = "";
   if (!state.mixes.length) {
     el.mixList.innerHTML = `<div class="muted" style="padding:12px 0;">No mixes yet. Create your first mix below!</div>`;
     return;
   }
 
-  state.mixes.forEach((mix) => {
+  state.mixes.forEach((mix, index) => {
     const row = document.createElement("div");
     row.className = "mix-list-item";
     const statusBadge = mix.published
@@ -246,16 +290,43 @@ function renderMixList() {
     ].join(" · ");
 
     row.innerHTML = `
+      <span class="mix-drag" draggable="true" aria-hidden="true" title="Drag to reorder">⠿</span>
       ${mix.artworkUrl ? `<img src="${mix.artworkUrl}" alt="" />` : `<div class="mix-list-ph"></div>`}
       <div class="mix-list-info">
         <div class="mix-list-title">${escapeHtml(mix.title)}${statusBadge}</div>
         <div class="mix-list-sub">${escapeHtml(mix.artist || "DJ Mix")} · ${mediaSummary}</div>
+      </div>
+      <div class="move-mix">
+        <button class="btn btn-secondary up" type="button" aria-label="Move ${escapeHtml(mix.title)} up" ${index === 0 ? "disabled" : ""}>↑</button>
+        <button class="btn btn-secondary down" type="button" aria-label="Move ${escapeHtml(mix.title)} down" ${index === state.mixes.length - 1 ? "disabled" : ""}>↓</button>
       </div>
       <div style="display:flex;gap:8px;">
         <a href="/?mix=${encodeURIComponent(mix.slug)}" target="_blank" class="btn btn-secondary btn-sm">Play</a>
         <button type="button" class="btn btn-primary btn-sm edit-btn">Edit</button>
       </div>
     `;
+    row.querySelector(".up").onclick = () => changeOrder(index, index-1, ".up");
+    row.querySelector(".down").onclick = () => changeOrder(index, index+1, ".down");
+    const mime = "application/x-cloudsound-mix";
+    row.querySelector(".mix-drag").ondragstart = event => {
+      if (state.savingOrder) return event.preventDefault();
+      event.dataTransfer.setData(mime, mix.id);
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setDragImage(row, 16, 16);
+    };
+    row.ondragover = event => {
+      if (!event.dataTransfer.types.includes(mime)) return;
+      event.preventDefault();
+      row.classList.add("drop-target");
+    };
+    row.ondragleave = () => row.classList.remove("drop-target");
+    row.ondrop = event => {
+      const from = state.mixes.findIndex(m => m.id === event.dataTransfer.getData(mime));
+      if (from < 0) return;
+      event.preventDefault();
+      row.classList.remove("drop-target");
+      changeOrder(from, index);
+    };
     row.querySelector(".edit-btn").addEventListener("click", () => loadMixIntoEditor(mix));
     el.mixList.appendChild(row);
   });

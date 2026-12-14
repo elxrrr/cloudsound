@@ -1,3 +1,4 @@
+import { catalog, saveOrder } from "./mix-order.js";
 import { AudioFormatError, checkAudioName, inspectAudio } from "../public/admin-audio.js";
 
 /**
@@ -899,10 +900,7 @@ export default {
           );
         }
         recordUsage(env, ctx, { workerReq: 1 });
-        const res = await env.DB.prepare(
-          "SELECT * FROM mixes WHERE published = 1 ORDER BY created_at DESC"
-        ).all();
-        const rows = res.results || [];
+        const { rows } = await catalog(env.DB);
         const mixes = await Promise.all(
           rows.map(async (row) => {
             const tok = row.audio_key
@@ -1490,8 +1488,15 @@ export default {
         }
 
         if (pathname === "/api/admin/mixes" && method === "GET") {
-          const res = await env.DB.prepare("SELECT * FROM mixes ORDER BY created_at DESC").all();
-          return jsonResponse({ mixes: (res.results || []).map(row => serializeMix(row)) });
+          const { rows, manual } = await catalog(env.DB, true);
+          return jsonResponse({ mixes: rows.map(row => serializeMix(row)), manual });
+        }
+
+        if (pathname === "/api/admin/mix-order" && method === "PUT") {
+          const status = await saveOrder(env.DB, await readJsonBody(request));
+          if (status === 400) return jsonResponse({ error: "Invalid mix order" }, 400);
+          if (status === 409) return jsonResponse({ error: "The catalogue changed. Reloaded the latest order. Please try again." }, 409);
+          return jsonResponse({ ok: true });
         }
 
         if (pathname === "/api/admin/mixes" && method === "POST") {

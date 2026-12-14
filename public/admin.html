@@ -409,6 +409,14 @@
     }
 
     /* Existing Mixes Table/List */
+    .mix-order-bar { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin:0 0 14px; }
+    .mix-order-bar .muted { flex:1; min-width:190px; font-size:13px; }
+    .move-mix { display:flex; align-items:center; gap:4px; }
+    .move-mix .btn { font-size:17px; padding:5px 10px; min-width:34px; }
+    .mix-drag { cursor:grab; color:var(--muted); font-size:21px; padding:4px; user-select:none; }
+    .mix-drag:active { cursor:grabbing; }
+    .mix-list-item.drop-target { outline:2px solid var(--red); }
+    @media (pointer:coarse) { .mix-drag {display:none;} .move-mix .btn {min-width:44px; min-height:44px;} }
     .mix-list { display: flex; flex-direction: column; gap: 8px; }
     .mix-list-item {
       display: flex;
@@ -591,6 +599,10 @@
             <span class="muted">Select a mix to edit its description, artwork, audio file, or timestamped tracklist.</span>
           </div>
           <button id="newMixBtn" class="btn btn-primary btn-sm">+ New Mix</button>
+        </div>
+        <div class="mix-order-bar">
+          <span id="orderStatus" class="muted" role="status" aria-live="polite"></span>
+          <button id="autoOrderBtn" type="button" class="btn btn-sm btn-secondary hidden">Restore number order</button>
         </div>
         <div id="mixList" class="mix-list"></div>
       </section>

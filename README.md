@@ -130,3 +130,15 @@ Studio checks the file before creating a mix or sending audio. For both direct a
 ## Local checks
 
 Run `node --test tests/*.test.mjs` with Node 24 and FFmpeg. Tests use a temporary directory, synthetic audio and in-memory SQLite. They do not connect to Cloudflare.
+
+## Mix playback order
+
+Studio and the public player use the same catalogue order. Numbered titles such as
+`summer_002`, `temple_003` and `minimix_004` play in ascending order, regardless
+of upload date. Three-digit numbers take priority over shorter numbers. Ties and
+unnumbered mixes stay newest first, with unnumbered mixes after the numbered ones.
+
+In **Your Mixes**, drag a handle or use the up and down buttons. Each move saves
+automatically. New uploads fit around the manual sequence by number. **Restore
+number order** clears the manual sequence for the whole catalogue. Drafts are
+visible only in Studio. These controls leave timestamps within each mix alone.
