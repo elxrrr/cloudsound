@@ -190,28 +190,25 @@ function hideLockout() {
 
 async function checkStatusAndLoad() {
   try {
-    const statusRes = await fetch("/api/status");
-    const status = await statusRes.json();
-    state.r2Configured = Boolean(status.r2Configured);
-    state.downloadsEnabled = status.downloadsEnabled !== false;
-
-    if (status.playbackLocked) {
-      showLockout(status);
-      return;
-    }
-    hideLockout();
-
     const mixRes = await fetch("/api/mixes");
     if (mixRes.status === 503) {
       const err = await mixRes.json().catch(() => ({}));
       showLockout(err);
       return;
     }
+    if (!mixRes.ok) throw new Error(`Catalogue request failed (${mixRes.status})`);
     const data = await mixRes.json();
+    hideLockout();
+    state.r2Configured = Boolean(data.r2Configured);
     if (typeof data.downloadsEnabled === "boolean") {
       state.downloadsEnabled = data.downloadsEnabled;
     }
+    const activeId = currentMix()?.id;
     state.mixes = Array.isArray(data.mixes) ? data.mixes : [];
+    state.activeIndex = state.mixes.findIndex((mix) => mix.id === activeId);
+    searchIndex = null;
+    el.queueList.replaceChildren();
+    if (!el.queueDrawer.classList.contains("hidden")) renderQueue();
     renderGrid();
     updateDownloadButtons();
     handleDeepLink();
@@ -248,6 +245,29 @@ function handleDeepLink() {
   }
 }
 
+// Only the two affected cards change when playback moves between mixes.
+let gridIndex = -1;
+let searchIndex = null;
+function syncActiveCard() {
+  const cards = el.mixGrid.children;
+  const next = state.activeIndex;
+  if (gridIndex !== next) {
+    const old = cards[gridIndex];
+    old?.querySelector(".mix-card-title").classList.remove("active");
+    old?.querySelector(".mix-eq-badge")?.remove();
+    const card = cards[next];
+    if (card) {
+      card.querySelector(".mix-card-title").classList.add("active");
+      const badge = document.createElement("div");
+      badge.className = "mix-eq-badge";
+      badge.innerHTML = '<span class="eq-bar"></span>'.repeat(3);
+      card.querySelector(".mix-art-wrap").appendChild(badge);
+    }
+    gridIndex = next;
+  }
+  cards[next]?.querySelector(".mix-eq-badge")?.classList.toggle("paused", !state.isPlaying);
+}
+
 function renderGrid() {
   el.mixGrid.innerHTML = "";
   if (!state.mixes.length) {
@@ -256,12 +276,11 @@ function renderGrid() {
   }
   el.emptyState.classList.add("hidden");
 
-  const active = currentMix();
+  gridIndex = -1;
   state.mixes.forEach((mix, index) => {
     const btn = document.createElement("button");
     btn.className = "mix-card";
     btn.type = "button";
-    const isActive = active && active.id === mix.id;
 
     const artHtml = mix.artworkUrl
       ? `<img class="mix-art-img" src="${mix.artworkUrl}" alt="${escapeHtml(mix.title)}" loading="lazy" />`
@@ -269,26 +288,19 @@ function renderGrid() {
            <svg width="34" height="34" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z"/></svg>
          </div>`;
 
-    const eqHtml = isActive
-      ? `<div class="mix-eq-badge ${state.isPlaying ? "" : "paused"}">
-           <span class="eq-bar"></span><span class="eq-bar"></span><span class="eq-bar"></span>
-         </div>`
-      : "";
-
     btn.innerHTML = `
       <div class="mix-art-wrap">
         ${artHtml}
-        ${eqHtml}
         <span class="mix-card-hover-play" aria-hidden="true">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">${PLAY_SVG}</svg>
         </span>
       </div>
-      <div class="mix-card-title ${isActive ? "active" : ""}">${escapeHtml(mix.title)}</div>
+      <div class="mix-card-title">${escapeHtml(mix.title)}</div>
       <div class="mix-card-artist">${escapeHtml(mix.artist || mix.subtitle || "DJ Mix")}</div>
     `;
 
     btn.addEventListener("click", () => {
-      if (isActive && el.audio.src) {
+      if (currentMix()?.id === mix.id && el.audio.src) {
         openPlayerSheet();
       } else {
         selectMix(index, { autoplay: true, openSheet: true });
@@ -297,6 +309,7 @@ function renderGrid() {
 
     el.mixGrid.appendChild(btn);
   });
+  syncActiveCard();
 }
 
 function escapeHtml(str) {
@@ -383,8 +396,8 @@ function selectMix(index, { autoplay = true, openSheet = true, startTime = 0 } =
 
   updateMediaSession(mix);
   updateTimelineUI();
-  renderGrid();
-  renderQueue();
+  syncActiveCard();
+  if (!el.queueDrawer.classList.contains("hidden")) renderQueue();
 
   if (openSheet) openPlayerSheet();
 }
@@ -418,6 +431,7 @@ function renderNotesAndTracklist(mix) {
   }
 
   // Tracklist
+  activeTrackIndex = -1;
   el.notesTracklist.innerHTML = "";
   if (Array.isArray(mix.tracklist) && mix.tracklist.length > 0) {
     el.notesTracklistSection.classList.remove("hidden");
@@ -467,21 +481,23 @@ function renderScrubberChapters(mix) {
   });
 }
 
+let activeTrackIndex = -1;
 function updateActiveTrackHighlight(currentSec) {
-  const mix = currentMix();
-  if (!mix || !Array.isArray(mix.tracklist) || !mix.tracklist.length) return;
-  let activeIdx = -1;
-  for (let i = 0; i < mix.tracklist.length; i++) {
-    if (currentSec >= Number(mix.tracklist[i].seconds || 0)) {
-      activeIdx = i;
-    } else {
-      break;
-    }
+  const tracks = currentMix()?.tracklist;
+  if (!tracks?.length) return;
+  // Keep the current highlight until a boundary is crossed. Seeks may go backwards.
+  if ((activeTrackIndex < 0 || currentSec >= tracks[activeTrackIndex]?.seconds) &&
+      (activeTrackIndex + 1 === tracks.length || currentSec < tracks[activeTrackIndex + 1].seconds)) return;
+  let low = 0, high = tracks.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (tracks[mid].seconds <= currentSec) low = mid + 1;
+    else high = mid;
   }
-  const rows = el.notesTracklist.querySelectorAll(".track-row");
-  rows.forEach((row, i) => {
-    row.classList.toggle("active", i === activeIdx);
-  });
+  const rows = el.notesTracklist.children;
+  rows[activeTrackIndex]?.classList.remove("active");
+  activeTrackIndex = low - 1;
+  rows[activeTrackIndex]?.classList.add("active");
 }
 
 function updateTimelineUI() {
@@ -521,7 +537,7 @@ function updatePlayIcons() {
   el.artworkFrame.classList.toggle("playing", state.isPlaying);
   el.artworkFrame.classList.toggle("paused", !state.isPlaying);
   el.bufferingSpinner.classList.toggle("hidden", !state.isBuffering);
-  renderGrid();
+  syncActiveCard();
 }
 
 function togglePlayPause() {
@@ -869,13 +885,17 @@ function updateMediaSession(mix) {
 }
 
 function renderQueue() {
-  el.queueList.innerHTML = "";
+  if (el.queueList.children.length) {
+    el.queueList.querySelector(".current")?.classList.remove("current");
+    el.queueList.children[state.activeIndex]?.classList.add("current");
+    return;
+  }
   state.mixes.forEach((mix, idx) => {
     const row = document.createElement("button");
     row.type = "button";
     row.className = `queue-item ${idx === state.activeIndex ? "current" : ""}`;
     row.innerHTML = `
-      ${mix.artworkUrl ? `<img src="${mix.artworkUrl}" alt="" />` : `<div class="queue-item-ph"></div>`}
+      ${mix.artworkUrl ? `<img src="${mix.artworkUrl}" alt="" loading="lazy" />` : `<div class="queue-item-ph"></div>`}
       <div class="queue-item-meta">
         <div class="queue-item-title">${escapeHtml(mix.title)}</div>
         <div class="queue-item-sub">${escapeHtml(mix.artist || mix.subtitle || "DJ Mix")}</div>
@@ -894,34 +914,24 @@ function renderSearchResults(query) {
   el.searchClearBtn.classList.toggle("hidden", !q);
   el.searchResults.innerHTML = "";
 
-  const matches = !q
-    ? state.mixes
-    : state.mixes.filter((m) => {
-        const hay = [
-          m.title,
-          m.artist,
-          m.subtitle,
-          m.genre,
-          m.description,
-          ...(m.tracklist || []).map((t) => `${t.title} ${t.artist}`),
-        ]
-          .join(" ")
-          .toLowerCase();
-        return hay.includes(q);
-      });
+  searchIndex ??= state.mixes.map((mix, idx) => ({
+    mix, idx,
+    text: [mix.title, mix.artist, mix.subtitle, mix.genre, mix.description,
+      ...(mix.tracklist || []).map(t => `${t.title} ${t.artist}`)].join(" ").toLowerCase(),
+  }));
+  const matches = q ? searchIndex.filter(entry => entry.text.includes(q)) : searchIndex;
 
   if (!matches.length) {
     el.searchResults.innerHTML = `<p style="color:var(--text-muted);text-align:center;padding:24px 0;">No mixes matched "${escapeHtml(query)}"</p>`;
     return;
   }
 
-  matches.forEach((mix) => {
-    const idx = state.mixes.findIndex((x) => x.id === mix.id);
+  matches.forEach(({ mix, idx }) => {
     const row = document.createElement("button");
     row.type = "button";
     row.className = "search-result-row";
     row.innerHTML = `
-      ${mix.artworkUrl ? `<img src="${mix.artworkUrl}" alt="" />` : `<div class="search-result-placeholder"></div>`}
+      ${mix.artworkUrl ? `<img src="${mix.artworkUrl}" alt="" loading="lazy" />` : `<div class="search-result-placeholder"></div>`}
       <div class="search-result-meta">
         <div class="search-result-title">${escapeHtml(mix.title)}</div>
         <div class="search-result-sub">${escapeHtml(mix.artist || mix.subtitle || "DJ Mix")}</div>

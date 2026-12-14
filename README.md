@@ -25,7 +25,7 @@
 
 1. **Cloudflare Worker + Static Assets** serves the Apple Music-inspired PWA (`/`), handles signed streaming/download media endpoints (`/media/*`), and enforces free-tier caps before touching R2.
 2. **Cloudflare D1** stores mix metadata, timestamped track listings, daily/monthly usage counters (`usage_daily`), kill-switch settings, and per-user download cooldown grants (`download_grants`).
-3. **Cloudflare R2** holds audio masters (AAC/M4A, Opus, FLAC, MP3, WAV) and auto-resized 1400px artwork with HTTP `206` byte-range streaming and zero egress fees.
+3. **Cloudflare R2** holds streaming mixes (new uploads use AAC-LC in M4A) and auto-resized 1400px artwork with HTTP `206` byte-range streaming and zero egress fees.
 4. **Cloudflare Zero Trust Access** gates the hidden `/admin` Studio and all `/api/admin/*` endpoints behind cryptographic `Cf-Access-Jwt-Assertion` RS256 verification against your team's JWKS certs — with no admin links exposed anywhere on the public frontend.
 
 ## Features
@@ -50,6 +50,18 @@ Every threshold is enforced server-side below Cloudflare's free-tier limits so t
 | **Streaming Range Chunks** | `4 MiB / chunk` | `128 MiB` Worker memory | HTTP `206 Partial Content` slicing + IP-prefix HMAC tokens (`?t=...`) + cross-site `Sec-Fetch-Site` hotlink block |
 | **Offline Download Limit** | `1 / mix / user / 24h` | Custom anti-abuse rule | D1 `download_grants` ledger keyed by **both** signed `HttpOnly` cookie (`cs_dl_id`) AND HMAC-hashed IP + per-token `jti` verification |
 | **Edge Rate Limiters** | `60` API / `45` stream / `4` download / `90` art per min | Cloudflare Rate Limiting | Per-IP sliding-window bindings (`RL_API`, `RL_STREAM`, `RL_DOWNLOAD`, `RL_ART`) |
+
+## Prepare a mix on macOS
+
+Run this in Terminal with your own filenames. Studio has a **Copy command** button beside the audio upload area.
+
+```bash
+ffmpeg -i "input-mix.flac" -vn -c:a aac_at -aac_at_mode cvbr -b:a 256k -movflags +faststart "output-mix.m4a"
+```
+
+Use a macOS FFmpeg build with the Apple AudioToolbox encoder. Keep your FLAC master and upload the resulting M4A. The encoder targets 256 kbps with constrained variable bitrate, so the measured average can differ.
+
+Studio checks the file before creating a mix or sending audio. For both direct and multipart uploads, the Worker reads the stored index before replacing the previous audio. It checks the FFmpeg-style M4A container, a single AAC-LC track, an index ahead of the audio, and matching data lengths. It rejects unsupported files with HTTP 415 and discards the rejected object. The check reads at most a 16 MiB index plus the following box headers. It does not decode every frame, establish the encoder used or require an exact bitrate. Existing mixes remain playable.
 
 ## Quick Start
 
@@ -99,6 +111,7 @@ Every threshold is enforced server-side below Cloudflare's free-tier limits so t
 │   ├── 0001_init.sql
 │   └── 0002_download_limits.sql
 ├── public/
+│   ├── admin-audio.js
 │   ├── admin.html
 │   ├── admin.js
 │   ├── app.js
@@ -109,5 +122,11 @@ Every threshold is enforced server-side below Cloudflare's free-tier limits so t
 │   └── sw.js
 ├── src/
 │   └── worker.js
+├── tests/cloudsound.test.mjs
 └── wrangler.example.jsonc
 ```
+
+
+## Local checks
+
+Run `node --test tests/*.test.mjs` with Node 24 and FFmpeg. Tests use a temporary directory, synthetic audio and in-memory SQLite. They do not connect to Cloudflare.

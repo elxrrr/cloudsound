@@ -1,3 +1,5 @@
+import { checkAudioName, inspectAudio } from "./admin-audio.js";
+
 /* CloudSound Studio Admin */
 
 const state = {
@@ -58,6 +60,7 @@ const el = {
   artStatusText: document.getElementById("artStatusText"),
   audioDropzone: document.getElementById("audioDropzone"),
   audioFileInput: document.getElementById("audioFileInput"),
+  audioError: document.getElementById("audioError"),
   audioStatusText: document.getElementById("audioStatusText"),
   audioUploadProgress: document.getElementById("audioUploadProgress"),
   audioUploadLabel: document.getElementById("audioUploadLabel"),
@@ -266,6 +269,7 @@ function updateLivePreview() {
 }
 
 function resetEditor() {
+  el.audioError.textContent = "";
   state.editingId = null;
   state.tracklist = [];
   el.editorHeading.textContent = "Create New Mix";
@@ -288,12 +292,13 @@ function resetEditor() {
   el.previewArtImg.classList.add("hidden");
   el.previewArtPh.classList.remove("hidden");
   el.artStatusText.textContent = "Drop JPG/PNG/WebP or click to select (auto-resized to 1400px & extracts glow colors)";
-  el.audioStatusText.textContent = "Drop AAC/M4A/Opus/FLAC/MP3 or click to select (chunked R2 multipart over 50 MB)";
+  el.audioStatusText.textContent = "Drop a fast-start AAC-LC .m4a file or click to select";
   renderTracklistRows();
   updateLivePreview();
 }
 
 function loadMixIntoEditor(mix) {
+  el.audioError.textContent = "";
   state.editingId = mix.id;
   state.tracklist = (mix.tracklist || []).map((t) => ({ ...t }));
 
@@ -327,9 +332,9 @@ function loadMixIntoEditor(mix) {
   }
 
   if (mix.hasAudio) {
-    el.audioStatusText.textContent = `Audio uploaded (${formatBytes(mix.audioSize)} · ${formatSeconds(mix.durationSeconds)}). Drop a new file to replace.`;
+    el.audioStatusText.textContent = `Audio uploaded (${formatBytes(mix.audioSize)} · ${formatSeconds(mix.durationSeconds)}). Drop a fast-start AAC-LC .m4a to replace it.`;
   } else {
-    el.audioStatusText.textContent = "No audio uploaded yet. Drop AAC/M4A/Opus/FLAC/MP3 or click to upload.";
+    el.audioStatusText.textContent = "Drop a fast-start AAC-LC .m4a file or click to select.";
   }
 
   renderTracklistRows();
@@ -545,24 +550,20 @@ async function processAndUploadArtwork(file) {
   }
 }
 
-async function detectAudioMetadata(file) {
-  return new Promise((resolve) => {
-    const url = URL.createObjectURL(file);
-    const audio = new Audio();
-    audio.preload = "metadata";
-    const done = (dur) => {
-      URL.revokeObjectURL(url);
-      const duration = Number.isFinite(dur) && dur > 0 ? dur : 0;
-      const bitrate = duration > 0 ? Math.round((file.size * 8) / duration / 1000) : null;
-      resolve({ duration, bitrate });
-    };
-    audio.onloadedmetadata = () => done(audio.duration);
-    audio.onerror = () => done(0);
-    audio.src = url;
-  });
-}
+document.getElementById("copyAudioCommand").addEventListener("click", async () => {
+  const command = document.getElementById("audioCommand");
+  try {
+    await navigator.clipboard.writeText(command.textContent);
+    showToast("FFmpeg command copied");
+  } catch {
+    window.getSelection()?.selectAllChildren(command);
+    showToast("Command selected. Press ⌘C to copy.");
+  }
+});
 
 async function uploadAudioFile(file) {
+  if (state.activeUploadAbort) return showToast("An audio upload is already in progress");
+  el.audioError.textContent = "";
   if (!state.r2Configured) {
     showToast("Enable R2 in Cloudflare Dashboard before uploading audio");
     return;
@@ -570,26 +571,19 @@ async function uploadAudioFile(file) {
 
   let abortInfo = null;
   const controller = new AbortController();
-  state.activeUploadAbort = () => {
-    controller.abort();
-    if (abortInfo) {
-      fetch(
-        `/api/admin/mixes/${abortInfo.mixId}/audio/mpu/abort?uploadId=${encodeURIComponent(abortInfo.uploadId)}&key=${encodeURIComponent(abortInfo.key)}`,
-        { method: "DELETE" }
-      ).catch(() => {});
-    }
-  };
-
+  state.activeUploadAbort = () => controller.abort();
+  const selectedId = state.editingId;
   try {
-    const mixId = await ensureMixCreatedBeforeUpload();
     el.audioUploadProgress.classList.remove("hidden");
-    el.audioUploadLabel.textContent = "Inspecting audio metadata...";
+    el.audioUploadLabel.textContent = "Checking AAC-LC and streaming index…";
     el.audioUploadBar.style.width = "4%";
-
-    const { duration, bitrate } = await detectAudioMetadata(file);
-    if (duration > 0) el.fDuration.value = String(Math.round(duration));
-
-    const mime = file.type || "audio/mp4";
+    checkAudioName(file.name);
+    await inspectAudio(file.size, (offset, length) => file.slice(offset, offset + length).arrayBuffer());
+    controller.signal.throwIfAborted();
+    if (state.editingId !== selectedId) return;
+    const mixId = await ensureMixCreatedBeforeUpload();
+    controller.signal.throwIfAborted();
+    const mime = "audio/mp4";
     const DIRECT_LIMIT = 50 * 1024 * 1024;
 
     if (file.size <= DIRECT_LIMIT) {
@@ -600,9 +594,7 @@ async function uploadAudioFile(file) {
         signal: controller.signal,
         headers: {
           "Content-Type": mime,
-          "X-File-Name": file.name,
-          "X-Duration-Seconds": String(duration),
-          "X-Bitrate-Kbps": bitrate ? String(bitrate) : "",
+          "X-File-Name": encodeURIComponent(file.name),
         },
         body: file,
       });
@@ -610,7 +602,7 @@ async function uploadAudioFile(file) {
       if (!res.ok) throw new Error(data.message || data.error || "Upload failed");
       el.audioUploadBar.style.width = "100%";
       await Promise.all([loadUsage(), loadMixes()]);
-      loadMixIntoEditor(data.mix);
+      if (state.editingId === mixId) loadMixIntoEditor(data.mix);
       showToast("Audio uploaded");
     } else {
       // Chunked 10 MiB R2 Multipart Upload
@@ -651,32 +643,37 @@ async function uploadAudioFile(file) {
       }
 
       el.audioUploadLabel.textContent = "Finalizing multipart upload...";
+      controller.signal.throwIfAborted();
+      el.abortUploadBtn.disabled = true;
       const completeData = await apiJson(`/api/admin/mixes/${mixId}/audio/mpu/complete`, {
         method: "POST",
         body: JSON.stringify({
           uploadId,
           key,
           parts,
-          totalSize: file.size,
-          mimeType: mime,
-          durationSeconds: duration,
-          bitrateKbps: bitrate,
         }),
       });
+      abortInfo = null;
       el.audioUploadBar.style.width = "100%";
       await Promise.all([loadUsage(), loadMixes()]);
-      loadMixIntoEditor(completeData.mix);
+      if (state.editingId === mixId) loadMixIntoEditor(completeData.mix);
       showToast("Large mix uploaded cleanly via R2 Multipart");
     }
   } catch (err) {
     if (err.name === "AbortError") {
       showToast("Upload cancelled");
     } else {
-      showToast(`Audio upload failed: ${err.message}`);
+      el.audioError.textContent = err.message || "Upload failed. Please try again.";
     }
   } finally {
+    if (abortInfo) {
+      const { mixId, uploadId, key } = abortInfo;
+      const query = new URLSearchParams({ uploadId, key });
+      await fetch(`/api/admin/mixes/${mixId}/audio/mpu/abort?${query}`, { method: "DELETE" }).catch(() => {});
+    }
     state.activeUploadAbort = null;
-    setTimeout(() => el.audioUploadProgress.classList.add("hidden"), 900);
+    el.abortUploadBtn.disabled = false;
+    el.audioUploadProgress.classList.add("hidden");
   }
 }
 

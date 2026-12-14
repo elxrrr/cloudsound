@@ -1,3 +1,5 @@
+import { AudioFormatError, checkAudioName, inspectAudio } from "../public/admin-audio.js";
+
 /**
  * CloudSound Cloudflare Worker
  * Serves API endpoints and streams R2 audio/artwork with strict free-tier hard lockouts.
@@ -22,9 +24,10 @@ const JWKS_CACHE_TTL_MS = 10 * 60 * 1000;
 const QUOTA_CACHE_TTL_MS = 5 * 1000;
 
 const jwksCache = { keys: null, fetchedAt: 0 };
-const quotaCache = { value: null, fetchedAt: 0 };
+const quotaCache = { value: null, fetchedAt: 0, pending: null };
 
 function invalidateQuotaCache() {
+  quotaCache.pending = null;
   quotaCache.value = null;
   quotaCache.fetchedAt = 0;
 }
@@ -470,6 +473,26 @@ async function getQuotaState(env, { bypassCache = false } = {}) {
     return quotaCache.value;
   }
 
+  // Share only the fully materialised snapshot, never response bodies or D1 handles.
+  if (!bypassCache && quotaCache.pending && nowMs - quotaCache.pending.started < QUOTA_CACHE_TTL_MS) {
+    return quotaCache.pending.result;
+  }
+  const pending = { started: nowMs, result: readQuotaState(env) };
+  quotaCache.pending = pending;
+  try {
+    const value = await pending.result;
+    // An admin edit or a newer forced refresh can supersede this read.
+    if (quotaCache.pending === pending) {
+      quotaCache.value = value;
+      quotaCache.fetchedAt = nowMs;
+    }
+    return value;
+  } finally {
+    if (quotaCache.pending === pending) quotaCache.pending = null;
+  }
+}
+
+async function readQuotaState(env) {
   const { today, monthStart, nextUtcMidnight, nextUtcMonthStart } = getUtcDates();
 
   const [dailyRow, monthlyRow, storageRow, pendingRow, settingsRows] = await Promise.all([
@@ -492,7 +515,7 @@ async function getQuotaState(env, { bypassCache = false } = {}) {
       "SELECT COALESCE(SUM(audio_size + artwork_size), 0) AS used_bytes, COUNT(*) AS mix_count FROM mixes"
     ).first(),
     env.DB.prepare(
-      "SELECT COALESCE(SUM(expected_bytes), 0) AS pending_bytes FROM pending_uploads WHERE created_at >= datetime('now', '-2 hours')"
+      "SELECT COALESCE(SUM(expected_bytes), 0) AS pending_bytes FROM pending_uploads WHERE julianday(created_at) >= julianday('now', '-2 hours')"
     ).first(),
     env.DB.prepare(
       "SELECT key, value FROM settings WHERE key IN ('manual_lockout', 'lockout_message', 'downloads_enabled')"
@@ -590,8 +613,6 @@ async function getQuotaState(env, { bypassCache = false } = {}) {
       dailyBytesStreamed: CAP_DAILY_BYTES_STREAMED,
     },
   };
-  quotaCache.value = state;
-  quotaCache.fetchedAt = nowMs;
   return state;
 }
 
@@ -663,6 +684,10 @@ function formatSecondsToTime(total) {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
+function artworkVersion(row) {
+  return encodeURIComponent(row.artwork_key.split("/").pop());
+}
+
 function serializeMix(row, streamToken = null) {
   let tracklist = [];
   try {
@@ -691,7 +716,7 @@ function serializeMix(row, streamToken = null) {
     audioSize: Number(row.audio_size || 0),
     audioBitrateKbps: row.audio_bitrate_kbps ? Number(row.audio_bitrate_kbps) : null,
     hasArtwork: Boolean(row.artwork_key),
-    artworkUrl: row.artwork_key ? `/media/art/${row.id}?v=${encodeURIComponent(row.updated_at)}` : null,
+    artworkUrl: row.artwork_key ? `/media/art/${row.id}?v=${artworkVersion(row)}` : null,
     audioUrl,
     artworkSize: Number(row.artwork_size || 0),
     accentColor: row.accent_color || "#2c1518",
@@ -781,6 +806,47 @@ async function safeDeleteR2(env, key) {
   } catch (err) {
     logError("r2_delete_failed", err, { key });
   }
+}
+
+// Inspect the stored bytes before updating D1. The current mix remains playable
+// until the replacement has passed validation and the database write succeeds.
+async function publishAudio(env, ctx, existing, object, expectedSize, uploadId = null) {
+  const { key, size } = object;
+  let metadata;
+  try {
+    if (size !== expectedSize) throw new AudioFormatError("Incomplete upload. Select the original M4A and try again.");
+    metadata = await inspectAudio(size, async (offset, length) => {
+      const part = await env.MEDIA.get(key, { range: { offset, length } });
+      recordUsage(env, ctx, { classB: 1 });
+      if (!part) throw new Error("Uploaded audio is unavailable");
+      return part.arrayBuffer();
+    });
+  } catch (err) {
+    await safeDeleteR2(env, key);
+    if (uploadId) {
+      await env.DB.prepare("DELETE FROM pending_uploads WHERE upload_id = ?1").bind(uploadId).run();
+      invalidateQuotaCache();
+    }
+    throw err;
+  }
+
+  const update = env.DB.prepare(
+    `UPDATE mixes SET audio_key = ?1, audio_mime = 'audio/mp4', audio_size = ?2,
+     duration_seconds = ?3, audio_bitrate_kbps = ?4, updated_at = ?5
+     WHERE id = ?6 AND audio_key IS ?7`
+  ).bind(key, size, metadata.duration, metadata.bitrate, new Date().toISOString(), existing.id, existing.audio_key);
+  const statements = [update];
+  if (uploadId) statements.push(env.DB.prepare("DELETE FROM pending_uploads WHERE upload_id = ?1").bind(uploadId));
+  statements.push(env.DB.prepare("SELECT * FROM mixes WHERE id = ?1").bind(existing.id));
+  const results = await env.DB.batch(statements);
+  invalidateQuotaCache();
+  if (!results[0].meta.changes) {
+    await safeDeleteR2(env, key);
+    return jsonResponse({ error: "The mix changed during upload. Reload and try again." }, 409);
+  }
+  if (existing.audio_key && existing.audio_key !== key) await safeDeleteR2(env, existing.audio_key);
+  logInfo("audio_uploaded", { id: existing.id, bytes: size });
+  return jsonResponse({ mix: serializeMix(results.at(-1).results[0]) });
 }
 
 export default {
@@ -1085,7 +1151,7 @@ export default {
         if (!row.published && !(await isAdminRequest(request, env))) {
           return new Response("Artwork not found", { status: 404 });
         }
-        const etag = `"art-${row.id}-${row.updated_at}"`;
+        const etag = `"art-${row.id}-${artworkVersion(row)}"`;
         if (request.headers.get("If-None-Match") === etag) {
           recordUsage(env, ctx, { workerReq: 1 });
           return new Response(null, {
@@ -1110,7 +1176,7 @@ export default {
           });
         }
 
-        const cacheKey = new Request(`${url.origin}/media/art/${row.id}?v=${encodeURIComponent(row.updated_at)}`, {
+        const cacheKey = new Request(`${url.origin}/media/art/${row.id}?v=${artworkVersion(row)}`, {
           method: "GET",
         });
         const cache = typeof caches !== "undefined" && caches.default ? caches.default : null;
@@ -1403,7 +1469,7 @@ export default {
 
         if (pathname === "/api/admin/cleanup-pending" && method === "POST") {
           const stale = await env.DB.prepare(
-            "SELECT upload_id, r2_key FROM pending_uploads WHERE created_at < datetime('now', '-2 hours')"
+            "SELECT upload_id, r2_key FROM pending_uploads WHERE julianday(created_at) < julianday('now', '-2 hours')"
           ).all();
           let aborted = 0;
           for (const row of stale.results || []) {
@@ -1417,7 +1483,7 @@ export default {
             aborted++;
           }
           await env.DB.prepare(
-            "DELETE FROM pending_uploads WHERE created_at < datetime('now', '-2 hours')"
+            "DELETE FROM pending_uploads WHERE julianday(created_at) < julianday('now', '-2 hours')"
           ).run();
           invalidateQuotaCache();
           return jsonResponse({ ok: true, cleaned: aborted });
@@ -1425,7 +1491,7 @@ export default {
 
         if (pathname === "/api/admin/mixes" && method === "GET") {
           const res = await env.DB.prepare("SELECT * FROM mixes ORDER BY created_at DESC").all();
-          return jsonResponse({ mixes: (res.results || []).map(serializeMix) });
+          return jsonResponse({ mixes: (res.results || []).map(row => serializeMix(row)) });
         }
 
         if (pathname === "/api/admin/mixes" && method === "POST") {
@@ -1634,39 +1700,13 @@ export default {
             return jsonResponse({ error: "QUOTA_STORAGE_LOCKED" }, 507);
           }
 
-          const mime = request.headers.get("Content-Type") || "audio/mp4";
-          const filename = request.headers.get("X-File-Name") || "";
-          const ext = guessAudioExt(mime, filename);
-          const key = `audio/${id}-${Date.now()}${ext}`;
-
-          await env.MEDIA.put(key, request.body, {
-            httpMetadata: { contentType: mime },
+          checkAudioName(request.headers.get("X-File-Name"));
+          const key = `audio/${id}-${crypto.randomUUID()}.m4a`;
+          const object = await env.MEDIA.put(key, request.body, {
+            httpMetadata: { contentType: "audio/mp4" },
           });
           recordUsage(env, ctx, { workerReq: 1, classA: 1 });
-
-          if (existing.audio_key && existing.audio_key !== key) {
-            await safeDeleteR2(env, existing.audio_key);
-          }
-
-          const durationHeader = Number(request.headers.get("X-Duration-Seconds"));
-          const bitrateHeader = Number(request.headers.get("X-Bitrate-Kbps"));
-          const duration = Number.isFinite(durationHeader) && durationHeader > 0 ? durationHeader : existing.duration_seconds;
-          const bitrate = Number.isFinite(bitrateHeader) && bitrateHeader > 0 ? Math.round(bitrateHeader) : existing.audio_bitrate_kbps;
-          const now = new Date().toISOString();
-
-          await env.DB.prepare(
-            `UPDATE mixes SET
-              audio_key = ?1, audio_mime = ?2, audio_size = ?3,
-              duration_seconds = ?4, audio_bitrate_kbps = ?5, updated_at = ?6
-             WHERE id = ?7`
-          )
-            .bind(key, mime, contentLength, duration, bitrate, now, id)
-            .run();
-
-          const updated = await env.DB.prepare("SELECT * FROM mixes WHERE id = ?1").bind(id).first();
-          invalidateQuotaCache();
-          logInfo("audio_uploaded_direct", { id, key, bytes: contentLength });
-          return jsonResponse({ mix: serializeMix(updated) });
+          return await publishAudio(env, ctx, existing, object, contentLength);
         }
 
         // Multipart audio upload: START
@@ -1693,12 +1733,10 @@ export default {
             return jsonResponse({ error: "QUOTA_STORAGE_LOCKED" }, 507);
           }
 
-          const mime = String(body?.mimeType || "audio/mp4");
-          const ext = guessAudioExt(mime, body?.filename || "");
-          const key = `audio/${id}-${Date.now()}${ext}`;
-
+          checkAudioName(body?.filename);
+          const key = `audio/${id}-${crypto.randomUUID()}.m4a`;
           const mpu = await env.MEDIA.createMultipartUpload(key, {
-            httpMetadata: { contentType: mime },
+            httpMetadata: { contentType: "audio/mp4" },
           });
 
           await env.DB.prepare(
@@ -1748,43 +1786,19 @@ export default {
           if (!existing) return jsonResponse({ error: "Mix not found" }, 404);
 
           const body = await readJsonBody(request);
-          const { uploadId, key, parts, totalSize, mimeType, durationSeconds, bitrateKbps } = body || {};
+          const { uploadId, key, parts } = body || {};
           if (!uploadId || !key || !Array.isArray(parts) || parts.length === 0) {
             return jsonResponse({ error: "uploadId, key, and parts are required" }, 400);
           }
 
-          const mpu = env.MEDIA.resumeMultipartUpload(key, uploadId);
-          await mpu.complete(parts);
+          const pending = await env.DB.prepare(
+            "SELECT expected_bytes FROM pending_uploads WHERE upload_id = ?1 AND mix_id = ?2 AND r2_key = ?3"
+          ).bind(uploadId, id, key).first();
+          if (!pending) return jsonResponse({ error: "Upload expired. Select the file again." }, 409);
+          checkAudioName(key);
+          const object = await env.MEDIA.resumeMultipartUpload(key, uploadId).complete(parts);
           recordUsage(env, ctx, { workerReq: 1, classA: 1 });
-
-          if (existing.audio_key && existing.audio_key !== key) {
-            await safeDeleteR2(env, existing.audio_key);
-          }
-
-          const duration = Number.isFinite(Number(durationSeconds)) && Number(durationSeconds) > 0
-            ? Number(durationSeconds)
-            : existing.duration_seconds;
-          const bitrate = Number.isFinite(Number(bitrateKbps)) && Number(bitrateKbps) > 0
-            ? Math.round(Number(bitrateKbps))
-            : existing.audio_bitrate_kbps;
-          const now = new Date().toISOString();
-
-          await Promise.all([
-            env.DB.prepare("DELETE FROM pending_uploads WHERE upload_id = ?1").bind(uploadId).run(),
-            env.DB.prepare(
-              `UPDATE mixes SET
-                audio_key = ?1, audio_mime = ?2, audio_size = ?3,
-                duration_seconds = ?4, audio_bitrate_kbps = ?5, updated_at = ?6
-               WHERE id = ?7`
-            )
-              .bind(key, mimeType || "audio/mp4", Number(totalSize || 0), duration, bitrate, now, id)
-              .run(),
-          ]);
-
-          const updated = await env.DB.prepare("SELECT * FROM mixes WHERE id = ?1").bind(id).first();
-          invalidateQuotaCache();
-          logInfo("audio_mpu_completed", { id, key, totalSize });
-          return jsonResponse({ mix: serializeMix(updated) });
+          return await publishAudio(env, ctx, existing, object, pending.expected_bytes, uploadId);
         }
 
         // Multipart audio upload: ABORT
@@ -1809,6 +1823,9 @@ export default {
 
       return jsonResponse({ error: "Not found" }, 404);
     } catch (err) {
+      if (err instanceof AudioFormatError) {
+        return jsonResponse({ error: "UNSUPPORTED_AUDIO", message: err.message }, 415);
+      }
       logError("unhandled_request_error", err, { pathname, method });
       return jsonResponse({ error: "Internal server error" }, 500);
     }

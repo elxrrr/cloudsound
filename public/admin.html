@@ -348,6 +348,19 @@
     .preview-artist { font-size: 13.5px; color: rgba(255, 255, 255, 0.7); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
     .preview-sub { font-size: 12px; color: rgba(255, 255, 255, 0.5); margin-top: 4px; }
 
+    .audio-help { margin-top: 12px; font-size: 13px; line-height: 1.45; }
+    .audio-help header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .audio-help code {
+      display: block;
+      margin: 8px 0;
+      padding: 10px 12px;
+      background: var(--input-bg);
+      border-radius: 10px;
+      overflow-wrap: anywhere;
+      font: 12px/1.55 ui-monospace, monospace;
+      user-select: all;
+    }
+    #audioError:not(:empty) { margin-top: 10px; font-size: 13px; font-weight: 600; }
     .dropzone {
       border: 1px dashed var(--input-border);
       border-radius: 14px;
@@ -627,8 +640,17 @@
             <div>
               <div id="audioDropzone" class="dropzone">
                 <strong style="display:block;color:#fff;margin-bottom:3px;">Mix Audio File</strong>
-                <span id="audioStatusText">Drop AAC/M4A/Opus/FLAC/MP3 or click to select (uses chunked R2 multipart over 50 MB)</span>
-                <input id="audioFileInput" type="file" accept="audio/*,.flac,.m4a,.aac,.opus,.ogg,.mp3,.wav" class="hidden" />
+                <span id="audioStatusText">Drop a fast-start AAC-LC .m4a file or click to select</span>
+                <input id="audioFileInput" type="file" accept=".m4a" class="hidden" />
+              </div>
+              <div id="audioError" role="alert"></div>
+              <div class="audio-help">
+                <header>
+                  <strong>FLAC to M4A on Mac</strong>
+                  <button type="button" class="btn btn-secondary btn-sm" id="copyAudioCommand">Copy command</button>
+                </header>
+                <code id="audioCommand">ffmpeg -i "input-mix.flac" -vn -c:a aac_at -aac_at_mode cvbr -b:a 256k -movflags +faststart "output-mix.m4a"</code>
+                <span class="muted">Replace both filenames, run in Terminal, then upload the .m4a. This targets 256 kbps and puts the index first for streaming.</span>
               </div>
               <div id="audioUploadProgress" class="upload-progress-wrap hidden">
                 <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:6px;">
@@ -712,6 +734,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/admin.js"></script>
+  <script type="module" src="/admin.js"></script>
 </body>
 </html>
