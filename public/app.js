@@ -25,7 +25,7 @@ const el = {
   themeToggleBtn: document.getElementById("themeToggleBtn"),
   mixGrid: document.getElementById("mixGrid"),
   emptyState: document.getElementById("emptyState"),
-  dockHomeBtn: document.getElementById("dockHomeBtn"),
+  nowPlayingBtn: document.getElementById("dockHomeBtn"),
   dockSearchBtn: document.getElementById("dockSearchBtn"),
   miniPlayer: document.getElementById("miniPlayer"),
   miniArt: document.getElementById("miniArt"),
@@ -1070,10 +1070,22 @@ window.addEventListener("scroll", () => {
   el.stickyHeader.setAttribute("aria-hidden", String(!show));
 });
 
-el.dockHomeBtn.addEventListener("click", () => {
-  el.searchOverlay.classList.add("hidden");
-  window.scrollTo({ top: 0, behavior: "smooth" });
-});
+async function openNowPlaying() {
+  if (!state.mixes.length) await initialLoad;
+  if (state.playerOpen || !el.lockoutOverlay.classList.contains("hidden")) return;
+  if (currentMix()) {
+    // Reopening the sheet must not reload audio or change playback position.
+    openPlayerSheet();
+  } else if (state.mixes.length) {
+    selectMix(0, { autoplay: false, openSheet: true });
+  } else if (!el.emptyState.classList.contains("hidden")) {
+    showToast("No mixes available yet");
+  } else {
+    showToast("Could not load mixes. Please refresh and try again.");
+  }
+}
+
+el.nowPlayingBtn.addEventListener("click", openNowPlaying);
 
 el.dockSearchBtn.addEventListener("click", () => {
   el.searchOverlay.classList.remove("hidden");
@@ -1091,8 +1103,13 @@ el.searchClearBtn.addEventListener("click", () => {
 
 el.miniPlayer.addEventListener("click", (e) => {
   if (e.target.closest("#miniPlayBtn")) return;
-  if (currentMix()) openPlayerSheet();
-  else if (state.mixes.length) selectMix(0, { autoplay: false, openSheet: true });
+  openNowPlaying();
+});
+
+el.miniPlayer.addEventListener("keydown", (e) => {
+  if (e.target !== el.miniPlayer || (e.key !== "Enter" && e.key !== " ")) return;
+  e.preventDefault();
+  openNowPlaying();
 });
 
 el.miniPlayBtn.addEventListener("click", (e) => {
@@ -1177,7 +1194,7 @@ window.addEventListener("keydown", (e) => {
     else if (!el.queueDrawer.classList.contains("hidden")) el.queueDrawer.classList.add("hidden");
     else if (!el.searchOverlay.classList.contains("hidden")) el.searchOverlay.classList.add("hidden");
     else if (state.playerOpen) closePlayerSheet();
-  } else if (e.code === "Space" && document.activeElement?.tagName !== "INPUT") {
+  } else if (e.code === "Space" && !e.defaultPrevented && !e.target.closest("button, input")) {
     e.preventDefault();
     togglePlayPause();
   }
@@ -1282,7 +1299,7 @@ applyTheme(getThemePref());
 setupScrubber();
 setupVolumeBar();
 setupSwipeDismiss();
-checkStatusAndLoad();
+const initialLoad = checkStatusAndLoad();
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
